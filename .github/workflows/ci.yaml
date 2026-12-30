@@ -33,7 +33,7 @@ jobs:
       - name: full-process binary E2E
         run: |
           go build -o "$RUNNER_TEMP/ptpdrop" ./cmd/ptpdrop
-          PTPDROP_TEST_BIN="$RUNNER_TEMP/ptpdrop" go test -count=1 -v ./test/...
+          PTPDROP_TEST_BIN="$RUNNER_TEMP/ptpdrop" go test -race -timeout 10m -count=1 -v ./test/...
 
   lint:
     runs-on: ubuntu-latest

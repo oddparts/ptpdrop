@@ -1,0 +1,34 @@
+version: 2
+project_name: ptpdrop
+
+builds:
+  - id: ptpdrop
+    main: ./cmd/ptpdrop
+    binary: ptpdrop
+    goos:
+      - linux
+    goarch:
+      - amd64
+      - arm64
+    env:
+      - CGO_ENABLED=0
+    ldflags:
+      - -s -w -X main.version={{ .Version }}
+    # Only daemon tags (v*) build release binaries; library tags (ptpip/v*) never do.
+    skip: '{{ eq (trimprefix .Tag "v") .Tag }}'
+
+archives:
+  - id: default
+    formats:
+      - tar.gz
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+
+checksum:
+  name_template: "checksums.txt"
+  algorithm: sha256
+
+changelog:
+  disable: true
+
+release:
+  name_template: "ptpdrop {{ .Tag }}"

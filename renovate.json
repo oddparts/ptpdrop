@@ -1,0 +1,39 @@
+{
+  "extends": ["config:recommended"],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Pin matlupi/airnef commit for cross-oracle tests; verify/update companion ARG AIRNEF_SHA256 when bumping commit.",
+      "managerFilePatterns": ["/test\\/images\\/.*Containerfile$/"],
+      "matchStrings": ["ARG AIRNEF_COMMIT=(?<currentValue>[0-9a-f]{40})"],
+      "datasource": "github-commits",
+      "depName": "matlupi/airnef"
+    },
+    {
+      "customType": "regex",
+      "description": "Pin petabyt/vcam commit for cross-oracle tests; verify/update companion ARG VCAM_SHA256 when bumping commit.",
+      "managerFilePatterns": ["/test\\/images\\/.*Containerfile$/"],
+      "matchStrings": ["ARG VCAM_COMMIT=(?<currentValue>[0-9a-f]{40})"],
+      "datasource": "github-commits",
+      "depName": "petabyt/vcam"
+    },
+    {
+      "customType": "regex",
+      "description": "Pin petabyt/libpict commit for cross-oracle tests; verify/update companion ARG LIBPICT_SHA256 when bumping commit.",
+      "managerFilePatterns": ["/test\\/images\\/.*Containerfile$/"],
+      "matchStrings": ["ARG LIBPICT_COMMIT=(?<currentValue>[0-9a-f]{40})"],
+      "datasource": "github-commits",
+      "depName": "petabyt/libpict"
+    },
+    {
+      "customType": "regex",
+      "description": "Keep pinned container base and oracle test image references current.",
+      "managerFilePatterns": ["/test\\/images\\/.*Containerfile$/", "/\\.github\\/workflows\\/.*\\.ya?ml$/"],
+      "matchStrings": [
+        "FROM (?<depName>[a-z0-9.-]+/[a-z0-9._/-]+):(?<currentValue>[0-9][A-Za-z0-9._-]*)",
+        "image:\\s*[\"']?(?<depName>[a-z0-9.-]+/[a-z0-9._/-]+):(?<currentValue>[0-9][A-Za-z0-9._-]*)"
+      ],
+      "datasource": "docker"
+    }
+  ]
+}
