@@ -123,6 +123,7 @@ type ObjectInfo struct {
 	Filename            string
 	CaptureDateRaw      string
 	ModificationDateRaw string
+	Keywords            string
 }
 
 // IsFolder reports whether the object is a directory association.
@@ -360,13 +361,20 @@ func ParseObjectInfo(b []byte) (*ObjectInfo, error) {
 		*dst = s
 		off += used
 	}
+	if off < len(b) {
+		kw, used, err := decodeCountedUTF16(b[off:])
+		if err != nil {
+			return nil, err
+		}
+		o.Keywords = kw
+		off += used
+	}
 	if off != len(b) {
 		return nil, fmt.Errorf("%w: %d trailing bytes after ObjectInfo strings", ErrMalformedDataset, len(b)-off)
 	}
 	return o, nil
 }
 
-// MarshalObjectInfo encodes an ObjectInfo dataset.
 // MarshalObjectInfo encodes an ObjectInfo dataset.
 func MarshalObjectInfo(o *ObjectInfo) []byte {
 	out := make([]byte, 0, 128)
@@ -388,6 +396,7 @@ func MarshalObjectInfo(o *ObjectInfo) []byte {
 	out = append(out, encodeCountedUTF16(o.Filename)...)
 	out = append(out, encodeCountedUTF16(o.CaptureDateRaw)...)
 	out = append(out, encodeCountedUTF16(o.ModificationDateRaw)...)
+	out = append(out, encodeCountedUTF16(o.Keywords)...)
 	return out
 }
 

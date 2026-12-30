@@ -35,6 +35,8 @@ func runMigrations(ctx context.Context, db *sql.DB) error {
 			return
 		}
 		goose.SetBaseFS(sub)
+		// Keep CLI --json output free of routine migration log chatter; migration errors are still returned.
+		goose.SetLogger(goose.NopLogger())
 		migrateErr = goose.SetDialect("sqlite")
 	})
 	if migrateErr != nil {

@@ -4,11 +4,11 @@ package main
 import (
 	"bytes"
 	"flag"
-	"os/signal"
-	"syscall"
 	"fmt"
 	"log"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"oddparts.dev/ptpdrop/ptpip/ptpsim"

@@ -32,9 +32,12 @@ RUN curl -fsSL -o /tmp/vcam.tar.gz "https://codeload.github.com/petabyt/vcam/tar
     && cp /src/vcam/build/vcam /tmp/vcam-bin
 
 # Build petabyt/libpict static (TCP only, no libusb backend needed) and our C PTP/IP oracle client.
+# libpict-ptpip.patch fixes one-line PTP_IP dispatch omitted in upstream commit 02d12fa.
+COPY libpict-ptpip.patch /tmp/libpict-ptpip.patch
 RUN curl -fsSL -o /tmp/libpict.tar.gz "https://codeload.github.com/petabyt/libpict/tar.gz/${LIBPICT_COMMIT}" \
     && echo "${LIBPICT_SHA256}  /tmp/libpict.tar.gz" | sha256sum -c - \
     && mkdir -p /src/libpict && tar -xzf /tmp/libpict.tar.gz -C /src/libpict --strip-components=1 \
+    && patch -d /src/libpict -p1 --batch < /tmp/libpict-ptpip.patch \
     && cmake -S /src/libpict -B /src/libpict/build -G Ninja \
         -DCMAKE_BUILD_TYPE=Release \
         -DPTP_NO_USB=ON -DPTP_USE_LIBUSB=OFF \
@@ -42,7 +45,7 @@ RUN curl -fsSL -o /tmp/libpict.tar.gz "https://codeload.github.com/petabyt/libpi
     && cmake --build /src/libpict/build --target libpict -j 4
 
 COPY pict_client.c /tmp/pict_client.c
-RUN cc -O2 -Wall -Wextra -I/src/libpict/src /tmp/pict_client.c \
+RUN cc -O2 -Wall -Wextra -Werror -I/src/libpict/src /tmp/pict_client.c \
         /src/libpict/build/libpict.a -lpthread -lm -o /tmp/pict-client-bin
 
 FROM docker.io/library/python:3.12-slim-bookworm
@@ -55,7 +58,7 @@ ARG AIRNEF_SHA256=77409813c419c8a23b972e4c396595dff0bcc091bc9f74c0d18188e745e846
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        curl ca-certificates tshark tcpdump gphoto2 libusb-1.0-0 libexif12 libjpeg62-turbo \
+        curl ca-certificates tshark tcpdump gphoto2 gcc libc6-dev libusb-1.0-0 libexif12 libjpeg62-turbo \
     && curl -fsSL -o /tmp/airnef.tar.gz "https://github.com/matlupi/airnef/archive/${AIRNEF_COMMIT}.tar.gz" \
     && echo "${AIRNEF_SHA256}  /tmp/airnef.tar.gz" | sha256sum -c - \
     && mkdir -p /opt/airnef && tar -xzf /tmp/airnef.tar.gz -C /opt/airnef --strip-components=1 \
@@ -70,6 +73,6 @@ COPY --from=cbuild /tmp/pict-client-bin /usr/local/bin/pict-client
 # Smoke-verify oracle binaries can load and report help at image build time.
 RUN ldd /usr/local/bin/vcam | grep -q 'not found' && exit 1 || true
 RUN vcam 2>&1 | grep -q 'Usage: vcam'
-# pict-client smoke intentionally omitted on worker/vcam until Worker B's libpict fix merges.
+RUN pict-client 2>&1 | grep -q 'usage: pict-client'
 
 WORKDIR /work
