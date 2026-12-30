@@ -24,21 +24,23 @@ const UnknownDataLength uint64 = ^uint64(0)
 
 // Event is an unsolicited PTP event received on the event channel.
 type Event struct {
-	Code   uint16
-	Params []uint32
+	Code          uint16
+	TransactionID uint32
+	Params        []uint32
 }
 
 // Option configures a connection.
 type Option func(*config)
 
 type config struct {
-	guid        GUID
-	hasGUID     bool
-	name        string
-	dialTimeout time.Duration
-	ioTimeout   time.Duration
-	dialer      func(ctx context.Context, network, addr string) (net.Conn, error)
-	logger      *slog.Logger
+	guid         GUID
+	hasGUID      bool
+	name         string
+	dialTimeout  time.Duration
+	ioTimeout    time.Duration
+	initialProbe bool
+	dialer       func(ctx context.Context, network, addr string) (net.Conn, error)
+	logger       *slog.Logger
 }
 
 // WithGUID sets the initiator GUID presented during InitCommandRequest.
@@ -92,6 +94,16 @@ func WithLogger(l *slog.Logger) Option {
 	}
 }
 
+// WithInitialProbe enables or disables the initial ProbeRequest/ProbeResponse round-trip
+// on the event socket after InitEventAck (default true). Canon bodies expect this probe
+// before normal PTP traffic, whereas some other PTP/IP responders do not implement probe;
+// pass WithInitialProbe(false) for those devices.
+func WithInitialProbe(enabled bool) Option {
+	return func(c *config) {
+		c.initialProbe = enabled
+	}
+}
+
 // Conn is an open PTP/IP connection consisting of command and event TCP channels.
 type Conn struct {
 	cfg       config
@@ -101,15 +113,19 @@ type Conn struct {
 	guid      GUID
 
 	txCounter atomic.Uint32
+	lastTxID  atomic.Uint32
 
-	cmdMu     sync.Mutex
-	evWriteMu sync.Mutex
-	probeMu   sync.Mutex
+	cmdMu      sync.Mutex
+	cmdWriteMu sync.Mutex
+	evWriteMu  sync.Mutex
+	probeMu    sync.Mutex
 
 	probeStateMu sync.Mutex
 	probeCh      chan struct{}
 
 	events   chan Event
+	evChanMu sync.Mutex
+	evClosed bool
 	evDone   chan struct{}
 	closed   chan struct{}
 	closedFl atomic.Bool
@@ -120,10 +136,11 @@ type Conn struct {
 // Dial opens command and event channels to addr ("host:port") and performs CIPA initialization.
 func Dial(ctx context.Context, addr string, opts ...Option) (*Conn, error) {
 	cfg := config{
-		name:        "oddparts.dev/ptpdrop/ptpip",
-		dialTimeout: 10 * time.Second,
-		ioTimeout:   20 * time.Second,
-		logger:      slog.New(slog.NewTextHandler(io.Discard, nil)),
+		name:         "oddparts.dev/ptpdrop/ptpip",
+		dialTimeout:  10 * time.Second,
+		ioTimeout:    20 * time.Second,
+		initialProbe: true,
+		logger:       slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 	for _, o := range opts {
 		o(&cfg)
@@ -226,15 +243,17 @@ func Dial(ctx context.Context, addr string, opts ...Option) (*Conn, error) {
 	}
 
 	// Canon sessions require an initial probe round-trip on the event channel before use.
-	if err := wire.WritePacket(ev, wire.PktProbeRequest, nil); err != nil {
-		return nil, fmt.Errorf("writing initial probe: %w", err)
-	}
-	ppt, _, err := wire.ReadPacket(ev, wire.MaxPacketSize)
-	if err != nil {
-		return nil, fmt.Errorf("reading initial probe response: %w", err)
-	}
-	if ppt != wire.PktProbeResponse {
-		return nil, &ProtocolError{Msg: fmt.Sprintf("expected ProbeResponse (type 14), got type %d", ppt)}
+	if cfg.initialProbe {
+		if err := wire.WritePacket(ev, wire.PktProbeRequest, nil); err != nil {
+			return nil, fmt.Errorf("writing initial probe: %w", err)
+		}
+		ppt, _, err := wire.ReadPacket(ev, wire.MaxPacketSize)
+		if err != nil {
+			return nil, fmt.Errorf("reading initial probe response: %w", err)
+		}
+		if ppt != wire.PktProbeResponse {
+			return nil, &ProtocolError{Msg: fmt.Sprintf("expected ProbeResponse (type 14), got type %d", ppt)}
+		}
 	}
 	_ = cmd.SetDeadline(time.Time{})
 	_ = ev.SetDeadline(time.Time{})
@@ -276,9 +295,21 @@ func (c *Conn) DroppedEvents() uint64 {
 	return c.dropped.Load()
 }
 
+// LastTransactionID returns the TransactionID allocated by the most recent Exec or
+// ExecStream call (0 before any operation has started). Use it to pair asynchronous
+// operations such as InitiateOpenCapture with their transaction-dependent completion.
+func (c *Conn) LastTransactionID() uint32 {
+	return c.lastTxID.Load()
+}
+
 func (c *Conn) eventLoop() {
 	defer close(c.evDone)
-	defer close(c.events)
+	defer func() {
+		c.evChanMu.Lock()
+		c.evClosed = true
+		close(c.events)
+		c.evChanMu.Unlock()
+	}()
 	for {
 		pt, body, err := wire.ReadPacket(c.ev, wire.MaxPacketSize)
 		if err != nil {
@@ -304,16 +335,27 @@ func (c *Conn) eventLoop() {
 			}
 			c.probeStateMu.Unlock()
 		case wire.PktEvent:
-			code, _, params, err := wire.DecodeEvent(body)
+			code, txID, params, err := wire.DecodeEvent(body)
 			if err != nil {
 				continue
 			}
-			select {
-			case c.events <- Event{Code: code, Params: params}:
-			default:
-				c.dropped.Add(1)
-			}
+			c.deliverEvent(Event{Code: code, TransactionID: txID, Params: params})
 		}
+	}
+}
+
+// deliverEvent pushes ev to Events() without blocking, unless eventLoop has already
+// closed the channel (for example when the event socket drops mid-operation).
+func (c *Conn) deliverEvent(ev Event) {
+	c.evChanMu.Lock()
+	defer c.evChanMu.Unlock()
+	if c.evClosed {
+		return
+	}
+	select {
+	case c.events <- ev:
+	default:
+		c.dropped.Add(1)
 	}
 }
 
@@ -377,12 +419,112 @@ func (c *Conn) Exec(ctx context.Context, op uint16, params []uint32, dataOut []b
 		dst = io.Discard
 	}
 
+	txID := c.nextTxID()
+	setOpDeadlines, wrapWriteErr, done := c.setupOpIO(ctx, op)
+	defer done()
+
+	c.cmdWriteMu.Lock()
+	writeErr := func() error {
+		phase := wire.PhaseNoDataOrIn
+		if dataOut != nil {
+			phase = wire.PhaseDataOut
+		}
+		if err := wire.WritePacket(c.cmd, wire.PktOperationRequest, wire.EncodeOpRequest(phase, op, txID, params)); err != nil {
+			return wrapWriteErr(fmt.Sprintf("writing operation 0x%04x request", op), err)
+		}
+		if dataOut != nil {
+			if err := wire.WritePacket(c.cmd, wire.PktStartData, wire.EncodeStartData(txID, uint64(len(dataOut)))); err != nil {
+				return wrapWriteErr("writing StartData", err)
+			}
+			// CIPA: zero or more Data packets followed by final payload (or empty payload when total is 0) in EndData.
+			const piece = 64 * 1024
+			rem := dataOut
+			for len(rem) > piece {
+				setOpDeadlines()
+				if err := wire.WritePacket(c.cmd, wire.PktData, wire.EncodeDataPacket(txID, rem[:piece])); err != nil {
+					return wrapWriteErr("writing Data packet", err)
+				}
+				rem = rem[piece:]
+			}
+			setOpDeadlines()
+			if err := wire.WritePacket(c.cmd, wire.PktEndData, wire.EncodeDataPacket(txID, rem)); err != nil {
+				return wrapWriteErr("writing EndData packet", err)
+			}
+		}
+		return nil
+	}()
+	c.cmdWriteMu.Unlock()
+	if writeErr != nil {
+		return nil, writeErr
+	}
+
+	return c.readOpResponse(ctx, op, txID, dst, setOpDeadlines)
+}
+
+// ExecStream performs one PTP operation whose Data-Out phase is streamed from dataOut in
+// 64 KiB chunks: non-final chunks go in Data packets and the final chunk (including an
+// empty payload when the stream has 0 bytes) goes in EndData.
+//
+// When dataOut is nil there is no Data-Out phase and dataOutLen is ignored. Otherwise
+// dataOutLen is the expected byte count, or UnknownDataLength when the total size is not
+// known in advance (StartData then carries 0xFFFFFFFFFFFFFFFF and EndData terminates
+// the stream). For a known dataOutLen, ExecStream fails if the reader yields extra bytes
+// beyond dataOutLen or ends before dataOutLen bytes are sent; as with Exec, callers must
+// reconnect on any post-transmission error before issuing further operations.
+func (c *Conn) ExecStream(ctx context.Context, op uint16, params []uint32, dataOut io.Reader, dataOutLen uint64, dst io.Writer) ([]uint32, error) {
+	c.cmdMu.Lock()
+	defer c.cmdMu.Unlock()
+	if c.closedFl.Load() {
+		return nil, errors.New("ptpip: connection is closed")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("operation 0x%04x canceled: %w", op, err)
+	}
+	if dst == nil {
+		dst = io.Discard
+	}
+
+	txID := c.nextTxID()
+	setOpDeadlines, wrapWriteErr, done := c.setupOpIO(ctx, op)
+	defer done()
+
+	c.cmdWriteMu.Lock()
+	writeErr := func() error {
+		phase := wire.PhaseNoDataOrIn
+		if dataOut != nil {
+			phase = wire.PhaseDataOut
+		}
+		if err := wire.WritePacket(c.cmd, wire.PktOperationRequest, wire.EncodeOpRequest(phase, op, txID, params)); err != nil {
+			return wrapWriteErr(fmt.Sprintf("writing operation 0x%04x request", op), err)
+		}
+		if dataOut == nil {
+			return nil
+		}
+		if err := wire.WritePacket(c.cmd, wire.PktStartData, wire.EncodeStartData(txID, dataOutLen)); err != nil {
+			return wrapWriteErr("writing StartData", err)
+		}
+		return c.streamDataOut(ctx, op, txID, dataOut, dataOutLen, setOpDeadlines, wrapWriteErr)
+	}()
+	c.cmdWriteMu.Unlock()
+	if writeErr != nil {
+		return nil, writeErr
+	}
+
+	return c.readOpResponse(ctx, op, txID, dst, setOpDeadlines)
+}
+
+func (c *Conn) nextTxID() uint32 {
 	txID := c.txCounter.Add(1)
 	if txID == 0 {
 		txID = c.txCounter.Add(1)
 	}
+	c.lastTxID.Store(txID)
+	return txID
+}
 
-	setOpDeadlines := func() {
+// setupOpIO configures command socket deadlines and context cancellation for one operation.
+func (c *Conn) setupOpIO(ctx context.Context, op uint16) (setDeadlines func(), wrapWriteErr func(string, error) error, done func()) {
+	setDeadlines = func() {
 		d := time.Now().Add(c.cfg.ioTimeout)
 		if dl, ok := ctx.Deadline(); ok && dl.Before(d) {
 			d = dl
@@ -390,19 +532,19 @@ func (c *Conn) Exec(ctx context.Context, op uint16, params []uint32, dataOut []b
 		_ = c.cmd.SetReadDeadline(d)
 		_ = c.cmd.SetWriteDeadline(d)
 	}
-	setOpDeadlines()
-	defer func() {
-		_ = c.cmd.SetDeadline(time.Time{})
-	}()
+	setDeadlines()
 
 	stopCancel := context.AfterFunc(ctx, func() {
 		_ = c.cmd.SetDeadline(time.Now())
 	})
-	defer stopCancel()
+	done = func() {
+		stopCancel()
+		_ = c.cmd.SetDeadline(time.Time{})
+	}
 
 	// wrapWriteErr reports context cancellation in preference to a deadline-induced socket error
 	// so callers reliably observe context.Canceled / context.DeadlineExceeded.
-	wrapWriteErr := func(label string, err error) error {
+	wrapWriteErr = func(label string, err error) error {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return fmt.Errorf("operation 0x%04x canceled: %w", op, ctxErr)
 		}
@@ -412,35 +554,69 @@ func (c *Conn) Exec(ctx context.Context, op uint16, params []uint32, dataOut []b
 		}
 		return fmt.Errorf("%s: %w", label, err)
 	}
+	return setDeadlines, wrapWriteErr, done
+}
 
-	phase := wire.PhaseNoDataOrIn
-	if dataOut != nil {
-		phase = wire.PhaseDataOut
+func (c *Conn) streamDataOut(ctx context.Context, op uint16, txID uint32, dataOut io.Reader, dataOutLen uint64, setOpDeadlines func(), wrapWriteErr func(string, error) error) error {
+	const chunkSize = 64 * 1024
+	bufA := make([]byte, chunkSize)
+	bufB := make([]byte, chunkSize)
+	cur, next := bufA, bufB
+	curN, curErr := readStreamChunk(dataOut, cur)
+	if curErr != nil && !errors.Is(curErr, io.EOF) {
+		return wrapWriteErr("reading dataOut stream", curErr)
 	}
-	if err := wire.WritePacket(c.cmd, wire.PktOperationRequest, wire.EncodeOpRequest(phase, op, txID, params)); err != nil {
-		return nil, wrapWriteErr(fmt.Sprintf("writing operation 0x%04x request", op), err)
-	}
-
-	if dataOut != nil {
-		if err := wire.WritePacket(c.cmd, wire.PktStartData, wire.EncodeStartData(txID, uint64(len(dataOut)))); err != nil {
-			return nil, wrapWriteErr("writing StartData", err)
+	var sent uint64
+	for {
+		nextN, nextErr := readStreamChunk(dataOut, next)
+		if nextErr != nil && !errors.Is(nextErr, io.EOF) {
+			return wrapWriteErr("reading dataOut stream", nextErr)
 		}
-		// CIPA: zero or more Data packets followed by final payload (or empty payload when total is 0) in EndData.
-		const piece = 64 * 1024
-		rem := dataOut
-		for len(rem) > piece {
-			setOpDeadlines()
-			if err := wire.WritePacket(c.cmd, wire.PktData, wire.EncodeDataPacket(txID, rem[:piece])); err != nil {
-				return nil, wrapWriteErr("writing Data packet", err)
-			}
-			rem = rem[piece:]
+		last := nextN == 0 && errors.Is(nextErr, io.EOF)
+		chunk := cur[:curN]
+		if dataOutLen != UnknownDataLength && sent+uint64(len(chunk)) > dataOutLen {
+			return fmt.Errorf("operation 0x%04x data-out exceeds declared length %d after %d bytes", op, dataOutLen, sent)
 		}
 		setOpDeadlines()
-		if err := wire.WritePacket(c.cmd, wire.PktEndData, wire.EncodeDataPacket(txID, rem)); err != nil {
-			return nil, wrapWriteErr("writing EndData packet", err)
+		if last {
+			if dataOutLen != UnknownDataLength && sent+uint64(len(chunk)) != dataOutLen {
+				return fmt.Errorf("operation 0x%04x data-out underrun: stream ended after %d of %d bytes", op, sent+uint64(len(chunk)), dataOutLen)
+			}
+			if err := wire.WritePacket(c.cmd, wire.PktEndData, wire.EncodeDataPacket(txID, chunk)); err != nil {
+				return wrapWriteErr("writing EndData packet", err)
+			}
+			return nil
+		}
+		if len(chunk) > 0 {
+			if err := wire.WritePacket(c.cmd, wire.PktData, wire.EncodeDataPacket(txID, chunk)); err != nil {
+				return wrapWriteErr("writing Data packet", err)
+			}
+		}
+		sent += uint64(len(chunk))
+		cur, next = next, cur
+		curN = nextN
+		if err := ctx.Err(); err != nil {
+			return wrapWriteErr("streaming dataOut", err)
 		}
 	}
+}
 
+func readStreamChunk(r io.Reader, buf []byte) (int, error) {
+	n := 0
+	for n < len(buf) {
+		m, err := r.Read(buf[n:])
+		n += m
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return n, io.EOF
+			}
+			return n, err
+		}
+	}
+	return n, nil
+}
+
+func (c *Conn) readOpResponse(ctx context.Context, op uint16, txID uint32, dst io.Writer, setOpDeadlines func()) ([]uint32, error) {
 	var expected uint64
 	gotStart := false
 	var received uint64
@@ -499,13 +675,9 @@ func (c *Conn) Exec(ctx context.Context, op uint16, params []uint32, dataOut []b
 			}
 			return rparams, nil
 		case wire.PktEvent:
-			code, _, evParams, derr := wire.DecodeEvent(body)
+			code, evTxID, evParams, derr := wire.DecodeEvent(body)
 			if derr == nil {
-				select {
-				case c.events <- Event{Code: code, Params: evParams}:
-				default:
-					c.dropped.Add(1)
-				}
+				c.deliverEvent(Event{Code: code, TransactionID: evTxID, Params: evParams})
 			}
 		default:
 			return nil, &ProtocolError{Msg: fmt.Sprintf("unexpected packet type %d during operation response", pt)}
@@ -518,6 +690,50 @@ func (c *Conn) ExecBytes(ctx context.Context, op uint16, params []uint32, dataOu
 	var buf bytes.Buffer
 	rparams, err := c.Exec(ctx, op, params, dataOut, &buf)
 	return buf.Bytes(), rparams, err
+}
+
+// CancelTransaction sends a CIPA Cancel packet (type 11, 12-byte packet carrying txID) on
+// BOTH the Data/Command and Event TCP connections per CIPA DC-X005 §2.3.12 and §2.7.1.
+// It does not acquire cmdMu, so it can be called from another goroutine while an Exec or
+// ExecStream call is blocked; outbound socket writes are serialized with cmdWriteMu and
+// evWriteMu. Callers pass the transaction ID of the in-flight operation (see LastTransactionID).
+//
+// For a cancelled synchronous operation the responder answers with OperationResponse
+// Transaction_Cancelled (0x201F), surfaced by Exec as *ResponseError. For an asynchronous
+// operation (§2.7.3, e.g. InitiateOpenCapture) completion is instead reported by a PTP event
+// on Events().
+func (c *Conn) CancelTransaction(ctx context.Context, txID uint32) error {
+	if c.closedFl.Load() {
+		return errors.New("ptpip: connection is closed")
+	}
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("ptpip: cancel transaction %d: %w", txID, err)
+	}
+	d := time.Now().Add(c.cfg.ioTimeout)
+	if dl, ok := ctx.Deadline(); ok && dl.Before(d) {
+		d = dl
+	}
+	body := wire.EncodeUint32Body(txID)
+
+	c.cmdWriteMu.Lock()
+	_ = c.cmd.SetWriteDeadline(d)
+	cmdErr := wire.WritePacket(c.cmd, wire.PktCancel, body)
+	_ = c.cmd.SetWriteDeadline(time.Time{})
+	c.cmdWriteMu.Unlock()
+
+	c.evWriteMu.Lock()
+	_ = c.ev.SetWriteDeadline(d)
+	evErr := wire.WritePacket(c.ev, wire.PktCancel, body)
+	_ = c.ev.SetWriteDeadline(time.Time{})
+	c.evWriteMu.Unlock()
+
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("ptpip: cancel transaction %d: %w", txID, err)
+	}
+	if cmdErr != nil || evErr != nil {
+		return fmt.Errorf("ptpip: writing cancel for transaction %d: %w", txID, errors.Join(cmdErr, evErr))
+	}
+	return nil
 }
 
 // Close closes both sockets and stops the event reader. It is safe to call multiple times.
