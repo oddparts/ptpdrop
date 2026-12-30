@@ -3,11 +3,13 @@ package ptp
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"time"
+	"unicode/utf16"
 
 	"oddparts.dev/ptpdrop/ptpip"
 )
@@ -228,4 +230,123 @@ func (c *Client) GetObject(ctx context.Context, handle uint32, dst io.Writer) (i
 	cw := &countWriter{w: dst}
 	_, err := c.t.Exec(ctx, OpGetObject, []uint32{handle}, nil, cw)
 	return cw.n, err
+}
+
+// DeleteObject deletes handle from the responder (PIMA 15740:2000 Clause 10.4.11).
+// Pass handle 0xFFFFFFFF to delete all objects; format is an optional ObjectFormatCode
+// filter used only with handle 0xFFFFFFFF (0 means unused, 0xFFFFFFFF means images only).
+func (c *Client) DeleteObject(ctx context.Context, handle uint32, format uint32) error {
+	_, err := c.t.Exec(ctx, OpDeleteObject, []uint32{handle, format}, nil, io.Discard)
+	return err
+}
+
+// SendObjectInfo transmits an ObjectInfo dataset to the responder before SendObject
+// (PIMA 15740:2000 Clause 10.4.12). Pass storageID 0 and parent 0 to let the responder
+// choose the destination. Returns the responder's (StorageID, ParentObject, ObjectHandle).
+func (c *Client) SendObjectInfo(ctx context.Context, info *ObjectInfo, storageID, parent uint32) (uint32, uint32, uint32, error) {
+	if info == nil {
+		return 0, 0, 0, fmt.Errorf("%w: nil ObjectInfo in SendObjectInfo", ErrMalformedDataset)
+	}
+	rparams, err := c.t.Exec(ctx, OpSendObjectInfo, []uint32{storageID, parent}, MarshalObjectInfo(info), io.Discard)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	if len(rparams) < 3 {
+		return 0, 0, 0, fmt.Errorf("%w: SendObjectInfo response has %d params, want 3", ErrMalformedDataset, len(rparams))
+	}
+	return rparams[0], rparams[1], rparams[2], nil
+}
+
+// SendObject uploads data following a successful SendObjectInfo (PIMA 15740:2000 Clause 10.4.13).
+func (c *Client) SendObject(ctx context.Context, data []byte) error {
+	if data == nil {
+		data = []byte{}
+	}
+	_, err := c.t.Exec(ctx, OpSendObject, nil, data, io.Discard)
+	return err
+}
+
+// SetObjectProtection sets the write-protection status of handle (PIMA 15740:2000 Clause 10.4.18,
+// ProtectionStatus values in Table 9: ProtectionNone or ProtectionReadOnly).
+func (c *Client) SetObjectProtection(ctx context.Context, handle uint32, protection uint16) error {
+	_, err := c.t.Exec(ctx, OpSetObjectProtection, []uint32{handle, uint32(protection)}, nil, io.Discard)
+	return err
+}
+
+// FormatStore formats the store identified by storageID (PIMA 15740:2000 Clause 10.4.15).
+// filesystemFormat is a FilesystemType value from Table 12 (0 selects the default format).
+func (c *Client) FormatStore(ctx context.Context, storageID uint32, filesystemFormat uint16) error {
+	_, err := c.t.Exec(ctx, OpFormatStore, []uint32{storageID, uint32(filesystemFormat)}, nil, io.Discard)
+	return err
+}
+
+// TerminateOpenCapture stops an open-ended capture started by InitiateOpenCapture (PIMA 15740:2000
+// Clause 10.4.24); transactionID is the TransactionID of that InitiateOpenCapture operation.
+func (c *Client) TerminateOpenCapture(ctx context.Context, transactionID uint32) error {
+	_, err := c.t.Exec(ctx, OpTerminateOpenCapture, []uint32{transactionID}, nil, io.Discard)
+	return err
+}
+
+// GetDevicePropDesc returns the raw DevicePropDesc dataset bytes for propCode
+// (PIMA 15740:2000 Clause 10.4.20 and Table 23). Callers decoding non-scalar or range/
+// enumeration forms can decode the fields according to the dataset's DataType.
+func (c *Client) GetDevicePropDesc(ctx context.Context, propCode uint16) ([]byte, error) {
+	return c.getData(ctx, OpGetDevicePropDesc, []uint32{uint32(propCode)})
+}
+
+// GetDevicePropValue returns the raw Device Property Value bytes for propCode (PIMA 15740:2000
+// Clause 10.4.21). Use GetDevicePropUint32 or GetDevicePropString for typed decoding.
+func (c *Client) GetDevicePropValue(ctx context.Context, propCode uint16) ([]byte, error) {
+	return c.getData(ctx, OpGetDevicePropValue, []uint32{uint32(propCode)})
+}
+
+// SetDevicePropValue sends raw Device Property Value bytes for propCode (PIMA 15740:2000
+// Clause 10.4.22). Use SetDevicePropUint32 or SetDevicePropString for typed encoding.
+func (c *Client) SetDevicePropValue(ctx context.Context, propCode uint16, value []byte) error {
+	if value == nil {
+		value = []byte{}
+	}
+	_, err := c.t.Exec(ctx, OpSetDevicePropValue, []uint32{uint32(propCode)}, value, io.Discard)
+	return err
+}
+
+// GetDevicePropUint32 reads a UINT32 (Datatype 0x0006, PIMA 15740:2000 Table 3) device property.
+func (c *Client) GetDevicePropUint32(ctx context.Context, propCode uint16) (uint32, error) {
+	data, err := c.GetDevicePropValue(ctx, propCode)
+	if err != nil {
+		return 0, err
+	}
+	if len(data) != 4 {
+		return 0, fmt.Errorf("%w: UINT32 property 0x%04x returned %d bytes", ErrMalformedDataset, propCode, len(data))
+	}
+	return binary.LittleEndian.Uint32(data), nil
+}
+
+// SetDevicePropUint32 writes a UINT32 (Datatype 0x0006, PIMA 15740:2000 Table 3) device property.
+func (c *Client) SetDevicePropUint32(ctx context.Context, propCode uint16, value uint32) error {
+	return c.SetDevicePropValue(ctx, propCode, binary.LittleEndian.AppendUint32(nil, value))
+}
+
+// GetDevicePropString reads a STR (Datatype 0xFFFF, PIMA 15740:2000 Table 4) device property.
+func (c *Client) GetDevicePropString(ctx context.Context, propCode uint16) (string, error) {
+	data, err := c.GetDevicePropValue(ctx, propCode)
+	if err != nil {
+		return "", err
+	}
+	s, used, err := decodeCountedUTF16(data)
+	if err != nil {
+		return "", err
+	}
+	if used != len(data) {
+		return "", fmt.Errorf("%w: %d trailing bytes in string property 0x%04x", ErrMalformedDataset, len(data)-used, propCode)
+	}
+	return s, nil
+}
+
+// SetDevicePropString writes a STR (Datatype 0xFFFF, PIMA 15740:2000 Table 4) device property.
+func (c *Client) SetDevicePropString(ctx context.Context, propCode uint16, value string) error {
+	if n := len(utf16.Encode([]rune(value))); n > 253 {
+		return fmt.Errorf("ptp: device property string too long (%d UTF-16 code units, max 253)", n)
+	}
+	return c.SetDevicePropValue(ctx, propCode, encodeCountedUTF16(value))
 }

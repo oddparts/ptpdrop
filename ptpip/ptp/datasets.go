@@ -24,6 +24,12 @@ const (
 	OpGetTransferList  uint16 = 0x9408
 )
 
+// Standard ObjectInfo ProtectionStatus values (PIMA 15740:2000 Table 9, Clause 5.5.2).
+const (
+	ProtectionNone     uint16 = 0x0000
+	ProtectionReadOnly uint16 = 0x0001
+)
+
 const (
 	RespOK                    uint16 = 0x2001
 	RespGeneralError          uint16 = 0x2002
@@ -38,9 +44,48 @@ const (
 	RespSessionAlreadyOpen    uint16 = 0x201E
 )
 
+// Remaining standard ResponseCode values from PIMA 15740:2000 Table 20 (Clause 11.2).
+const (
+	RespUndefined                             uint16 = 0x2000
+	RespParameterNotSupported                 uint16 = 0x2006
+	RespInvalidStorageID                      uint16 = 0x2008
+	RespDevicePropNotSupported                uint16 = 0x200A
+	RespInvalidObjectFormatCode               uint16 = 0x200B
+	RespStoreFull                             uint16 = 0x200C
+	RespObjectWriteProtected                  uint16 = 0x200D
+	RespStoreReadOnly                         uint16 = 0x200E
+	RespAccessDenied                          uint16 = 0x200F
+	RespNoThumbnailPresent                    uint16 = 0x2010
+	RespSelfTestFailed                        uint16 = 0x2011
+	RespPartialDeletion                       uint16 = 0x2012
+	RespSpecificationByFormatUnsupported      uint16 = 0x2014
+	RespNoValidObjectInfo                     uint16 = 0x2015
+	RespInvalidCodeFormat                     uint16 = 0x2016
+	RespUnknownVendorCode                     uint16 = 0x2017
+	RespCaptureAlreadyTerminated              uint16 = 0x2018
+	RespInvalidParentObject                   uint16 = 0x201A
+	RespInvalidDevicePropFormat               uint16 = 0x201B
+	RespInvalidDevicePropValue                uint16 = 0x201C
+	RespInvalidParameter                      uint16 = 0x201D
+	RespSpecificationOfDestinationUnsupported uint16 = 0x2020
+)
+
 const (
 	FormatAssociation  uint16 = 0x3001
 	AssocGenericFolder uint16 = 1
+)
+
+// Additional standard operation codes from PIMA 15740:2000 Table 18 and Clauses 10.4.11-10.4.24.
+const (
+	OpDeleteObject         uint16 = 0x100B
+	OpSendObjectInfo       uint16 = 0x100C
+	OpSendObject           uint16 = 0x100D
+	OpFormatStore          uint16 = 0x100F
+	OpSetObjectProtection  uint16 = 0x1012
+	OpGetDevicePropDesc    uint16 = 0x1014
+	OpGetDevicePropValue   uint16 = 0x1015
+	OpSetDevicePropValue   uint16 = 0x1016
+	OpTerminateOpenCapture uint16 = 0x1018
 )
 
 // ErrMalformedDataset reports a truncated or structurally invalid PTP dataset.
