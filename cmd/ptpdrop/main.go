@@ -36,8 +36,21 @@ func buildVersion() string {
 }
 
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
+	ctx, cancel := context.WithCancel(context.Background())
+	sigs := make(chan os.Signal, 2)
+	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
+	go func() {
+		<-sigs
+		// First signal cancels context for a clean session close; a second forces exit.
+		cancel()
+		s2 := <-sigs
+		code := 130
+		if s2 == syscall.SIGTERM {
+			code = 143
+		}
+		os.Exit(code)
+	}()
+	defer signal.Stop(sigs)
 	os.Exit(runCLI(ctx, os.Args, os.Stdout, os.Stderr))
 }
 

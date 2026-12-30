@@ -133,6 +133,21 @@ type Conn struct {
 	dropped  atomic.Uint64
 }
 
+// interruptOnCancel interrupts blocking socket IO when ctx is canceled and returns a cleanup
+// function that waits for any started callback so deadlines can be safely reset afterwards.
+func interruptOnCancel(ctx context.Context, nc net.Conn) func() {
+	done := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		defer close(done)
+		_ = nc.SetDeadline(time.Now())
+	})
+	return func() {
+		if !stop() {
+			<-done
+		}
+	}
+}
+
 // Dial opens command and event channels to addr ("host:port") and performs CIPA initialization.
 func Dial(ctx context.Context, addr string, opts ...Option) (*Conn, error) {
 	cfg := config{
@@ -184,7 +199,13 @@ func Dial(ctx context.Context, addr string, opts ...Option) (*Conn, error) {
 			_ = cmd.Close()
 		}
 	}()
-	_ = cmd.SetDeadline(time.Now().Add(cfg.ioTimeout))
+	cmdDeadline := time.Now().Add(cfg.ioTimeout)
+	if dl, ok := ctx.Deadline(); ok && dl.Before(cmdDeadline) {
+		cmdDeadline = dl
+	}
+	_ = cmd.SetDeadline(cmdDeadline)
+	doneCmdCancel := interruptOnCancel(ctx, cmd)
+	defer doneCmdCancel()
 
 	reqBody, err := wire.EncodeInitCommandRequest(guid, cfg.name, wire.ProtocolVersion1_0)
 	if err != nil {
@@ -195,6 +216,9 @@ func Dial(ctx context.Context, addr string, opts ...Option) (*Conn, error) {
 	}
 	pt, body, err := wire.ReadPacket(cmd, wire.MaxPacketSize)
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, fmt.Errorf("reading InitCommandAck (context canceled): %w", ctxErr)
+		}
 		return nil, fmt.Errorf("reading InitCommandAck: %w", err)
 	}
 	if pt == wire.PktInitFail {
@@ -223,12 +247,21 @@ func Dial(ctx context.Context, addr string, opts ...Option) (*Conn, error) {
 			_ = ev.Close()
 		}
 	}()
-	_ = ev.SetDeadline(time.Now().Add(cfg.ioTimeout))
+	evDeadline := time.Now().Add(cfg.ioTimeout)
+	if dl, ok := ctx.Deadline(); ok && dl.Before(evDeadline) {
+		evDeadline = dl
+	}
+	_ = ev.SetDeadline(evDeadline)
+	doneEvCancel := interruptOnCancel(ctx, ev)
+	defer doneEvCancel()
 	if err := wire.WritePacket(ev, wire.PktInitEventRequest, wire.EncodeUint32Body(sessionID)); err != nil {
 		return nil, fmt.Errorf("writing InitEventRequest: %w", err)
 	}
 	ept, ebody, err := wire.ReadPacket(ev, wire.MaxPacketSize)
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, fmt.Errorf("reading InitEventAck (context canceled): %w", ctxErr)
+		}
 		return nil, fmt.Errorf("reading InitEventAck: %w", err)
 	}
 	if ept == wire.PktInitFail {
@@ -249,14 +282,19 @@ func Dial(ctx context.Context, addr string, opts ...Option) (*Conn, error) {
 		}
 		ppt, _, err := wire.ReadPacket(ev, wire.MaxPacketSize)
 		if err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, fmt.Errorf("reading initial probe response (context canceled): %w", ctxErr)
+			}
 			return nil, fmt.Errorf("reading initial probe response: %w", err)
 		}
 		if ppt != wire.PktProbeResponse {
 			return nil, &ProtocolError{Msg: fmt.Sprintf("expected ProbeResponse (type 14), got type %d", ppt)}
 		}
 	}
-	_ = cmd.SetDeadline(time.Time{})
-	_ = ev.SetDeadline(time.Time{})
+	defer func() {
+		_ = cmd.SetDeadline(time.Time{})
+		_ = ev.SetDeadline(time.Time{})
+	}()
 
 	c := &Conn{
 		cfg:       cfg,
