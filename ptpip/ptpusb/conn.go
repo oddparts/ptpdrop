@@ -104,6 +104,7 @@ type Conn struct {
 	cfg options
 
 	txCounter atomic.Uint32
+	lastTxID  atomic.Uint32
 	cmdMu     sync.Mutex
 
 	events   chan Event
@@ -145,6 +146,10 @@ func (c *Conn) Events() <-chan Event { return c.events }
 
 // DroppedEvents returns count of events dropped due to full buffer.
 func (c *Conn) DroppedEvents() uint64 { return c.dropped.Load() }
+
+// LastTransactionID returns the TransactionID allocated by the most recent Exec call
+// (0 before any operation has started).
+func (c *Conn) LastTransactionID() uint32 { return c.lastTxID.Load() }
 
 func (c *Conn) nextTxID() uint32 {
 	for {
@@ -322,6 +327,7 @@ func (c *Conn) Exec(ctx context.Context, op uint16, params []uint32, dataOut []b
 	opctx, cancel := c.opContext(ctx)
 	defer cancel()
 	txID := c.nextTxID()
+	c.lastTxID.Store(txID)
 
 	cmdBlk, _ := encodeCommand(op, txID, params)
 	if err := c.writePhase(opctx, cmdBlk); err != nil {
