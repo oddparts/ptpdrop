@@ -1,9 +1,15 @@
 /* PTP/IP cross-implementation client built against petabyt/libpict.
  *
- * libpict's own PTP operation engine (operations.c, lib.c, packet.c, ip.c) drives every PTP
- * exchange below. Only the initial InitCommand/InitEvent packets are framed inline here because
- * libpict c6a02bc hardcodes char device_name[8] with a fixed sizeof length in
- * ptpip_init_command_request(), which cannot encode a standard variable-length CIPA name field.
+ * libpict's own PTP engine (operations.c, lib.c, packet.c, ip.c, transport.c) drives every PTP
+ * operation below. libpict's CIPA Init helpers are not used because at pinned commit c6a02bc:
+ *   - src/ptp.h PtpIpInitPacket has `char device_name[8]` with `// Size ??` and
+ *     ptpip_init_command_request() sends fixed sizeof(PtpIpInitPacket)=36 bytes, truncating any
+ *     friendly name longer than 3 UTF-16 chars and overwriting version fields; and
+ *   - ptpip_init_events() hardcodes params[0]=1 instead of the Connection Number returned in
+ *     InitCommandAck, so event binding fails on any session whose connection number != 1.
+ * Only InitCommand/InitEvent framing below is done directly over libpict's ptpip_* socket API.
+ * Packet send transport for PTP_IP is enabled by test/images/libpict-ptpip.patch (one-line fix
+ * to ptp_send_packet() dispatch in src/transport.c).
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -87,7 +93,6 @@ static int cipa_init(struct PtpRuntime *r, const char *addr, int port, const cha
 	unsigned int total = 8 + 16 + body_name + 4;
 	le32(pkt, total);
 	le32(pkt + 4, 1);
-	/* Fixed deterministic 16-byte GUID (unique per libpict client). */
 	const uint8_t guid[16] = {0x10,0x32,0x54,0x76,0x98,0xba,0xdc,0xfe,0x11,0x22,0x33,0x44,0x55,0x66,0x77,0x88};
 	memcpy(pkt + 8, guid, 16);
 	for (unsigned int i = 0; i < flen; i++) {
@@ -128,6 +133,7 @@ static int cipa_init(struct PtpRuntime *r, const char *addr, int port, const cha
 	return 0;
 }
 
+/* Returns 0 if a file was downloaded, 1 on error, 2 if handle was a folder. */
 static int download_one(struct PtpRuntime *r, uint32_t handle, const char *dir_path, int index) {
 	struct PtpObjectInfo oi;
 	memset(&oi, 0, sizeof(oi));
@@ -136,7 +142,7 @@ static int download_one(struct PtpRuntime *r, uint32_t handle, const char *dir_p
 		return 1;
 	}
 	if (oi.obj_format == 0x3001 || oi.assoc_type == 1) {
-		return 0;
+		return 2;
 	}
 
 	char base[64];
@@ -181,6 +187,80 @@ static int download_one(struct PtpRuntime *r, uint32_t handle, const char *dir_p
 	return 0;
 }
 
+/* Exercises format and parent parameters of GetObjectHandles and asserts invariants. */
+static int verify_handle_queries(struct PtpRuntime *r, uint32_t sid) {
+	struct PtpArray *folders = NULL;
+	if (ptp_get_object_handles(r, sid, 0x3001, 0, &folders)) {
+		fprintf(stderr, "GetObjectHandles(format=0x3001) failed\n");
+		return 1;
+	}
+	if (!folders || folders->length == 0) {
+		fprintf(stderr, "Expected non-empty association handle list\n");
+		free(folders);
+		return 1;
+	}
+	int child_checks = 0;
+	for (uint32_t i = 0; i < folders->length; i++) {
+		struct PtpObjectInfo foi;
+		memset(&foi, 0, sizeof(foi));
+		if (ptp_get_object_info(r, folders->data[i], &foi) || foi.obj_format != 0x3001) {
+			fprintf(stderr, "Handle %u from format=0x3001 query is not an association\n", folders->data[i]);
+			free(folders);
+			return 1;
+		}
+		struct PtpArray *children = NULL;
+		if (ptp_get_object_handles(r, sid, 0, folders->data[i], &children)) {
+			fprintf(stderr, "GetObjectHandles(parent=%u) failed\n", folders->data[i]);
+			free(folders);
+			return 1;
+		}
+		if (children) {
+			for (uint32_t j = 0; j < children->length; j++) {
+				struct PtpObjectInfo coi;
+				memset(&coi, 0, sizeof(coi));
+				if (ptp_get_object_info(r, children->data[j], &coi) || coi.parent_obj != folders->data[i]) {
+					fprintf(stderr, "Child %u has parent %u, expected %u\n",
+						children->data[j], coi.parent_obj, folders->data[i]);
+					free(children);
+					free(folders);
+					return 1;
+				}
+				child_checks++;
+			}
+		}
+		free(children);
+	}
+	free(folders);
+	if (child_checks == 0) {
+		fprintf(stderr, "Expected at least one child from parent-scoped GetObjectHandles\n");
+		return 1;
+	}
+
+	struct PtpArray *root_only = NULL;
+	if (ptp_get_object_handles(r, sid, 0, 0xFFFFFFFF, &root_only)) {
+		fprintf(stderr, "GetObjectHandles(parent=0xFFFFFFFF) failed\n");
+		return 1;
+	}
+	if (!root_only || root_only->length == 0) {
+		fprintf(stderr, "Expected non-empty root GetObjectHandles result\n");
+		free(root_only);
+		return 1;
+	}
+	for (uint32_t i = 0; i < root_only->length; i++) {
+		struct PtpObjectInfo roi;
+		memset(&roi, 0, sizeof(roi));
+		if (ptp_get_object_info(r, root_only->data[i], &roi) || roi.parent_obj != 0) {
+			fprintf(stderr, "Root query returned non-root object (parent=%u)\n", roi.parent_obj);
+			free(root_only);
+			return 1;
+		}
+	}
+	uint32_t root_count = root_only->length;
+	free(root_only);
+	printf("QUERYCHECK root=%u children=%d OK\n", root_count, child_checks);
+	return 0;
+}
+
 int main(int argc, char **argv) {
 	if (argc < 4) {
 		fprintf(stderr, "usage: pict-client <ip> <port> <out_dir>\n");
@@ -220,31 +300,42 @@ int main(int argc, char **argv) {
 
 	int files = 0;
 	for (uint32_t si = 0; si < sids->length; si++) {
+		if (verify_handle_queries(r, sids->data[si]) != 0) {
+			free(sids);
+			return 12;
+		}
 		struct PtpArray *handles = NULL;
-		if (ptp_get_object_handles(r, sids->data[si], 0, 0, &handles)) {
-			fprintf(stderr, "GetObjectHandles failed\n");
+		if (ptp_get_object_handles(r, sids->data[si], 0, 0, &handles) || !handles || handles->length == 0) {
+			fprintf(stderr, "GetObjectHandles(0,0) failed or returned empty list\n");
+			free(handles);
+			free(sids);
 			return 9;
 		}
-		if (handles) {
-			for (uint32_t hi = 0; hi < handles->length; hi++) {
-				/* Check folder before incrementing output index by probing ObjectInfo in download_one;
-				   pass index and increment only for files. */
-				int rc = download_one(r, handles->data[hi], out_dir, files);
-				if (rc != 0) {
-					free(handles);
-					return 10;
-				}
+		for (uint32_t hi = 0; hi < handles->length; hi++) {
+			int rc = download_one(r, handles->data[hi], out_dir, files);
+			if (rc == 1) {
+				free(handles);
+				free(sids);
+				return 10;
+			}
+			if (rc == 0) {
 				files++;
 			}
-			free(handles);
 		}
+		free(handles);
 	}
 	free(sids);
+
+	if (files <= 0) {
+		fprintf(stderr, "No files downloaded via libpict engine\n");
+		return 13;
+	}
 
 	if (ptp_close_session(r)) {
 		fprintf(stderr, "CloseSession failed\n");
 		return 11;
 	}
+	printf("TOTAL_FILES %d\n", files);
 	ptpip_device_close(r);
 	ptp_close(r);
 	return 0;

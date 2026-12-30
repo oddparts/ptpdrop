@@ -316,12 +316,43 @@ func dateRaw(t time.Time, dotZero bool) string {
 	return s
 }
 
+// formatExifJPEG and formatCanonCR2 are PIMA 15740 Table 14 EXIF/JPEG and Canon's
+// vendor-defined RAW CR2 ObjectFormatCode (PIMA 15740 clause 6.2 vendor range 0xB000-0xBFFF).
+const (
+	formatExifJPEG  uint16 = 0x3801
+	formatCanonCR2  uint16 = 0xB103
+	formatMPEGMovie uint16 = 0x300B // PIMA 15740 Table 14 MPEG video clip.
+)
+
+func fileFormatCode(name string) uint16 {
+	switch strings.ToUpper(path.Ext(name)) {
+	case ".JPG", ".JPEG":
+		return formatExifJPEG
+	case ".CR2":
+		return formatCanonCR2
+	case ".MP4":
+		return formatMPEGMovie
+	default:
+		return formatExifJPEG
+	}
+}
+
+func isImageFormatCode(format uint16) bool {
+	return format == formatExifJPEG || format == formatCanonCR2
+}
+
+func (s *Simulator) objectFormatLocked(n *node) uint16 {
+	if n.folder {
+		return ptp.FormatAssociation
+	}
+	return fileFormatCode(n.name)
+}
+
 func (s *Simulator) objectInfoLocked(n *node) *ptp.ObjectInfo {
-	format := uint16(0x3801)
+	format := s.objectFormatLocked(n)
 	assocType := uint16(0)
 	name := n.name
 	if n.folder {
-		format = ptp.FormatAssociation
 		assocType = ptp.AssocGenericFolder
 	}
 	return &ptp.ObjectInfo{
@@ -343,17 +374,26 @@ func (s *Simulator) handlesLocked(storageID, format, parent uint32) []uint32 {
 		if storageID != 0xFFFFFFFF && storageID != 0x00010001 {
 			continue
 		}
-		// PIMA 15740: parent 0 (root query) and 0xFFFFFFFF (all objects) are unfiltered.
-		if parent != 0 && parent != 0xFFFFFFFF {
-			if n.parentH != parent {
-				continue
-			}
-		} else if s.cfg.RootOnlyTopLevel && parent != 0xFFFFFFFF {
+		// PIMA 15740 clause 10.4.7: parent 0 (unused) aggregates all handles, parent
+		// 0xFFFFFFFF selects root-of-store children, and an association handle selects
+		// direct children of that association only.
+		if parent == 0xFFFFFFFF {
 			if n.parentH != 0 {
 				continue
 			}
+		} else if parent != 0 {
+			if n.parentH != parent {
+				continue
+			}
+		} else if s.cfg.RootOnlyTopLevel && n.parentH != 0 {
+			continue
 		}
-		if format != 0 && format != 0xFFFFFFFF && n.folder != (format == uint32(ptp.FormatAssociation)) {
+		if format == 0xFFFFFFFF {
+			// PIMA 15740 clause 10.4.7: format 0xFFFFFFFF selects image objects only.
+			if !isImageFormatCode(s.objectFormatLocked(n)) {
+				continue
+			}
+		} else if format != 0 && uint32(s.objectFormatLocked(n)) != format {
 			continue
 		}
 		out = append(out, n.handle)
@@ -363,6 +403,19 @@ func (s *Simulator) handlesLocked(storageID, format, parent uint32) []uint32 {
 }
 
 func (s *Simulator) deviceInfo() *ptp.DeviceInfo {
+	s.mu.RLock()
+	fmtSet := map[uint16]bool{formatExifJPEG: true, formatCanonCR2: true}
+	for _, n := range s.nodes {
+		if !n.folder {
+			fmtSet[s.objectFormatLocked(n)] = true
+		}
+	}
+	s.mu.RUnlock()
+	imageFormats := make([]uint16, 0, len(fmtSet))
+	for f := range fmtSet {
+		imageFormats = append(imageFormats, f)
+	}
+	sort.Slice(imageFormats, func(i, j int) bool { return imageFormats[i] < imageFormats[j] })
 	return &ptp.DeviceInfo{
 		StandardVersion:        100,
 		VendorExtensionID:      6,
@@ -373,7 +426,7 @@ func (s *Simulator) deviceInfo() *ptp.DeviceInfo {
 			ptp.OpGetObjectHandles, ptp.OpGetObjectInfo, ptp.OpGetObject, ptp.OpGetPartialObject,
 			0x9114, 0x9115,
 		},
-		ImageFormatsSupported: []uint16{0x3801},
+		ImageFormatsSupported: imageFormats,
 		Manufacturer:          s.cfg.Manufacturer,
 		Model:                 s.cfg.Model,
 		DeviceVersion:         s.cfg.DeviceVer,

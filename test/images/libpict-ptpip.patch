@@ -1,0 +1,13 @@
+diff --git a/src/transport.c b/src/transport.c
+index e761f6b..c4b07d2 100644
+--- a/src/transport.c
++++ b/src/transport.c
+@@ -17,7 +17,7 @@ int ptp_send_packet(struct PtpRuntime *r, unsigned int length) {
+ 		int rc;
+ 		if (r->connection_type == PTP_USB) {
+ 			rc = ptp_cmd_write(r, r->data + sent, max);
+-		} else if (r->connection_type == PTP_IP_USB) {
++		} else if (r->connection_type == PTP_IP || r->connection_type == PTP_IP_USB) {
+ 			rc = ptpip_cmd_write(r, r->data + sent, max);
+ 		} else {
+ 			ptp_panic("illegal connection_type");

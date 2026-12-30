@@ -265,33 +265,20 @@ func (s *Simulator) broadcastEvent(code uint16, param uint32) {
 
 func respond(w io.Writer, txID uint32, code uint16, rparams []uint32, data []byte) error {
 	if data != nil {
-		if err := sendDataFrames(w, txID, data, 64*1024); err != nil {
+		if err := sendDataFrames(w, txID, data); err != nil {
 			return err
 		}
 	}
 	return wire.WritePacket(w, wire.PktOperationResponse, wire.EncodeOpResponse(code, txID, rparams))
 }
 
-func sendDataFrames(w io.Writer, txID uint32, data []byte, piece int) error {
+// sendDataFrames writes StartData then one EndData carrying the payload (CIPA DC-X005
+// clauses 2.3.10-2.3.11: Data fragmentation is optional and EndData may carry payload).
+func sendDataFrames(w io.Writer, txID uint32, data []byte) error {
 	if err := wire.WritePacket(w, wire.PktStartData, wire.EncodeStartData(txID, uint64(len(data)))); err != nil {
 		return err
 	}
-	if len(data) == 0 {
-		return wire.WritePacket(w, wire.PktEndData, wire.EncodeDataPacket(txID, nil))
-	}
-	off := 0
-	for off < len(data) {
-		end := min(off+piece, len(data))
-		pktType := wire.PktData
-		if end == len(data) {
-			pktType = wire.PktEndData
-		}
-		if err := wire.WritePacket(w, pktType, wire.EncodeDataPacket(txID, data[off:end])); err != nil {
-			return err
-		}
-		off = end
-	}
-	return nil
+	return wire.WritePacket(w, wire.PktEndData, wire.EncodeDataPacket(txID, data))
 }
 
 func packU32List(ids []uint32) []byte {
@@ -405,6 +392,9 @@ func (s *Simulator) handleObjectOp(conn net.Conn, wc io.Writer, op uint16, txID 
 		}
 		return respond(wc, txID, ptp.RespOK, nil, packU32List([]uint32{0x00010001}))
 	case ptp.OpGetObjectHandles:
+		if !s.cardPresent.Load() {
+			return wire.WritePacket(wc, wire.PktOperationResponse, wire.EncodeOpResponse(ptp.RespStoreNotAvailable, txID, nil))
+		}
 		s.mu.RLock()
 		ids := s.handlesLocked(paramAt(0), paramAt(1), paramAt(2))
 		s.mu.RUnlock()
@@ -503,7 +493,7 @@ func (s *Simulator) sendTransfer(conn net.Conn, wc io.Writer, txID uint32, data 
 		return errors.New("dropped mid-transfer")
 	}
 	if s.dropBeforeResp.Swap(false) {
-		if err := sendDataFrames(wc, txID, data, 64*1024); err != nil {
+		if err := sendDataFrames(wc, txID, data); err != nil {
 			return err
 		}
 		_ = conn.Close()

@@ -236,6 +236,50 @@ func TestMidTransferAndBeforeResponseDrops(t *testing.T) {
 	_ = c3.Close()
 }
 
+func TestObjectHandlesSpecFilteringAndCardAbsent(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	sim, addr := startSim(t, ptpsim.Config{})
+	mt := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	sim.AddFile("DCIM/100CANON/A.JPG", []byte("a"), mt)
+	sim.AddFile("DCIM/100CANON/B.CR2", []byte("b"), mt)
+	sim.AddFile("TOP.JPG", []byte("top"), mt)
+
+	c, err := ptpip.Dial(ctx, addr, ptpip.WithGUID(canon.DefaultGUID), ptpip.WithFriendlyName(canon.DefaultFriendlyName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	cl := ptp.NewClient(c)
+	if err := canon.OpenSession(ctx, cl, canon.SessionOpts{}); err != nil {
+		t.Fatal(err)
+	}
+
+	all, err := cl.GetObjectHandles(ctx, 0x00010001, 0, 0)
+	if err != nil || len(all) != 5 { // 2 folders + 3 files.
+		t.Fatalf("aggregate GetObjectHandles = %v, err=%v, want 5 handles", all, err)
+	}
+	root, err := cl.GetObjectHandles(ctx, 0x00010001, 0, 0xFFFFFFFF)
+	if err != nil || len(root) != 2 { // DCIM folder + TOP.JPG.
+		t.Fatalf("root GetObjectHandles = %v, err=%v, want 2 handles", root, err)
+	}
+	for _, h := range root {
+		info, ierr := cl.GetObjectInfo(ctx, h)
+		if ierr != nil || info.Parent != 0 {
+			t.Fatalf("root handle %d info=%+v err=%v", h, info, ierr)
+		}
+	}
+	dev, err := cl.GetDeviceInfo(ctx)
+	if err != nil || len(dev.ImageFormatsSupported) < 2 {
+		t.Fatalf("GetDeviceInfo image formats = %v, err=%v", dev, err)
+	}
+
+	sim.SetCardPresent(false)
+	if _, err := cl.GetObjectHandles(ctx, 0x00010001, 0, 0); err == nil {
+		t.Fatal("expected GetObjectHandles to fail when card absent")
+	}
+}
+
 func TestObjectAddedEventDelivered(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
