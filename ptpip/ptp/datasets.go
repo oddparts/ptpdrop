@@ -30,6 +30,8 @@ const (
 	RespSessionNotOpen        uint16 = 0x2003
 	RespInvalidTransactionID  uint16 = 0x2004
 	RespOperationNotSupported uint16 = 0x2005
+	RespIncompleteTransfer    uint16 = 0x2007
+	RespTransactionCancelled  uint16 = 0x201F
 	RespInvalidObjectHandle   uint16 = 0x2009
 	RespStoreNotAvailable     uint16 = 0x2013
 	RespDeviceBusy            uint16 = 0x2019

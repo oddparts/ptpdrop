@@ -4,6 +4,8 @@ package main
 import (
 	"bytes"
 	"flag"
+	"os/signal"
+	"syscall"
 	"fmt"
 	"log"
 	"os"
@@ -19,6 +21,8 @@ func main() {
 	serial := flag.String("serial", "12345678", "serial number reported in GetDeviceInfo")
 	count := flag.Int("count", 6, "number of synthetic files to generate when --dir is empty")
 	sizeKB := flag.Int("size-kb", 512, "size of each synthetic file in KiB")
+	dropAfter := flag.Int64("drop-after", 0, "drop the next file transfer after N payload bytes (0 = disabled)")
+	dropPreResp := flag.Bool("drop-before-response", false, "drop after EndData before OperationResponse once")
 	flag.Parse()
 
 	cfg := ptpsim.Config{Model: *model, Serial: *serial, DotZeroDates: true}
@@ -31,6 +35,12 @@ func main() {
 	}
 	sim := ptpsim.New(cfg)
 	defer func() { _ = sim.Close() }()
+	if *dropAfter > 0 {
+		sim.DropNextTransferAfter(*dropAfter)
+	}
+	if *dropPreResp {
+		sim.DropBeforeResponseOnce()
+	}
 
 	if *dir == "" {
 		mt := time.Date(2026, 12, 29, 14, 30, 22, 0, time.UTC)
@@ -53,5 +63,7 @@ func main() {
 		log.Fatalf("listen on %s: %v", *listen, err)
 	}
 	log.Printf("fake-camera serving %s on %s (dir=%q)", *model, addr, *dir)
-	select {}
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
+	<-sig
 }

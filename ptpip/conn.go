@@ -266,6 +266,11 @@ func (c *Conn) SessionID() uint32 {
 	return c.sessionID
 }
 
+// GUID returns the initiator GUID this connection presented in InitCommandRequest.
+func (c *Conn) GUID() GUID {
+	return c.guid
+}
+
 // DroppedEvents returns how many incoming events were dropped due to a full event buffer.
 func (c *Conn) DroppedEvents() uint64 {
 	return c.dropped.Load()
@@ -403,18 +408,18 @@ func (c *Conn) Exec(ctx context.Context, op uint16, params []uint32, dataOut []b
 		if err := wire.WritePacket(c.cmd, wire.PktStartData, wire.EncodeStartData(txID, uint64(len(dataOut)))); err != nil {
 			return nil, fmt.Errorf("writing StartData: %w", err)
 		}
-		// Send payload chunks of 64 KiB as Data followed by a final EndData packet.
+		// CIPA: zero or more Data packets followed by final payload (or empty payload when total is 0) in EndData.
 		const piece = 64 * 1024
-		sent := 0
-		for sent < len(dataOut) {
-			end := min(sent+piece, len(dataOut))
+		rem := dataOut
+		for len(rem) > piece {
 			setOpDeadlines()
-			if err := wire.WritePacket(c.cmd, wire.PktData, wire.EncodeDataPacket(txID, dataOut[sent:end])); err != nil {
+			if err := wire.WritePacket(c.cmd, wire.PktData, wire.EncodeDataPacket(txID, rem[:piece])); err != nil {
 				return nil, fmt.Errorf("writing Data packet: %w", err)
 			}
-			sent = end
+			rem = rem[piece:]
 		}
-		if err := wire.WritePacket(c.cmd, wire.PktEndData, wire.EncodeDataPacket(txID, nil)); err != nil {
+		setOpDeadlines()
+		if err := wire.WritePacket(c.cmd, wire.PktEndData, wire.EncodeDataPacket(txID, rem)); err != nil {
 			return nil, fmt.Errorf("writing EndData packet: %w", err)
 		}
 	}

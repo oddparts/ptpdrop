@@ -115,6 +115,28 @@ func (c *Client) CloseSession(ctx context.Context) error {
 }
 
 // GetStorageIDs lists storage IDs reported by the camera.
+// GetStorageInfo reads and parses StorageInfo for one storage ID.
+func (c *Client) GetStorageInfo(ctx context.Context, storageID uint32) (*StorageInfo, error) {
+	data, err := c.getData(ctx, OpGetStorageInfo, []uint32{storageID})
+	if err != nil {
+		return nil, err
+	}
+	return ParseStorageInfo(data)
+}
+
+// GetNumObjects returns the number of objects on storageID reported by the camera.
+func (c *Client) GetNumObjects(ctx context.Context, storageID uint32) (uint32, error) {
+	var buf bytes.Buffer
+	rparams, err := c.t.Exec(ctx, OpGetNumObjects, []uint32{storageID}, nil, &buf)
+	if err != nil {
+		return 0, err
+	}
+	if len(rparams) < 1 {
+		return 0, fmt.Errorf("%w: GetNumObjects response missing parameter", ErrMalformedDataset)
+	}
+	return rparams[0], nil
+}
+
 func (c *Client) GetStorageIDs(ctx context.Context) ([]uint32, error) {
 	data, err := c.getData(ctx, OpGetStorageIDs, nil)
 	if err != nil {

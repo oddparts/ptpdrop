@@ -343,16 +343,17 @@ func (s *Simulator) handlesLocked(storageID, format, parent uint32) []uint32 {
 		if storageID != 0xFFFFFFFF && storageID != 0x00010001 {
 			continue
 		}
-		if parent != 0 {
+		// PIMA 15740: parent 0 (root query) and 0xFFFFFFFF (all objects) are unfiltered.
+		if parent != 0 && parent != 0xFFFFFFFF {
 			if n.parentH != parent {
 				continue
 			}
-		} else if s.cfg.RootOnlyTopLevel {
+		} else if s.cfg.RootOnlyTopLevel && parent != 0xFFFFFFFF {
 			if n.parentH != 0 {
 				continue
 			}
 		}
-		if format != 0 && n.folder != (format == uint32(ptp.FormatAssociation)) {
+		if format != 0 && format != 0xFFFFFFFF && n.folder != (format == uint32(ptp.FormatAssociation)) {
 			continue
 		}
 		out = append(out, n.handle)
