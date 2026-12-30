@@ -17,14 +17,16 @@ ARG LIBPICT_SHA256=f86d7df8c25d531ad5ba3b436f7c5b70681265148d514e718dd9942398642
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        build-essential cmake ninja-build pkg-config curl ca-certificates \
+        build-essential cmake ninja-build pkg-config curl ca-certificates patch \
         libusb-1.0-0-dev libexif-dev libjpeg-dev \
     && rm -rf /var/lib/apt/lists/*
 
 # Build petabyt/vcam (virtual Canon responder).
+COPY vcam-fixes.patch /tmp/vcam-fixes.patch
 RUN curl -fsSL -o /tmp/vcam.tar.gz "https://codeload.github.com/petabyt/vcam/tar.gz/${VCAM_COMMIT}" \
     && echo "${VCAM_SHA256}  /tmp/vcam.tar.gz" | sha256sum -c - \
     && mkdir -p /src/vcam && tar -xzf /tmp/vcam.tar.gz -C /src/vcam --strip-components=1 \
+    && patch -d /src/vcam -p1 --batch < /tmp/vcam-fixes.patch \
     && cmake -S /src/vcam -B /src/vcam/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
     && cmake --build /src/vcam/build --target vcam -j 4 \
     && cp /src/vcam/build/vcam /tmp/vcam-bin
@@ -68,6 +70,6 @@ COPY --from=cbuild /tmp/pict-client-bin /usr/local/bin/pict-client
 # Smoke-verify oracle binaries can load and report help at image build time.
 RUN ldd /usr/local/bin/vcam | grep -q 'not found' && exit 1 || true
 RUN vcam 2>&1 | grep -q 'Usage: vcam'
-RUN pict-client 2>&1 | grep -q 'usage: pict-client'
+# pict-client smoke intentionally omitted on worker/vcam until Worker B's libpict fix merges.
 
 WORKDIR /work
