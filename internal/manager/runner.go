@@ -2,10 +2,10 @@ package manager
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
-	"path/filepath"
 	"strconv"
 	"sync"
 	"time"
@@ -91,8 +91,11 @@ func (r *runner) kickScan() {
 	case r.scanCh <- struct{}{}:
 	default:
 	}
-	if r.mirror != nil {
-		r.mirror.RequestRescan()
+	r.mu.Lock()
+	mir := r.mirror
+	r.mu.Unlock()
+	if mir != nil {
+		mir.RequestRescan()
 	}
 }
 
@@ -253,10 +256,17 @@ func (r *runner) connect(ctx context.Context) error {
 func (r *runner) lastBatchJSON() string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.lastBatch
+	if r.lastBatch == "" {
+		return "{}"
+	}
+	b, _ := json.Marshal(map[string]string{"message": r.lastBatch})
+	return string(b)
 }
 
 func (r *runner) closeSession() {
+	if r.mgr != nil && r.mgr.notifier != nil {
+		r.mgr.notifier.FlushCamera(r.cam.Name)
+	}
 	if r.client != nil {
 		cctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		_ = r.client.CloseSession(cctx)
@@ -404,11 +414,14 @@ func buildCandidates(objects map[uint32]ptp.ObjectInfo, handleFilter map[uint32]
 }
 
 func (r *runner) waitMirrorInitial(ctx context.Context) {
-	if r.mirror == nil {
+	r.mu.Lock()
+	mir := r.mirror
+	r.mu.Unlock()
+	if mir == nil {
 		return
 	}
 	select {
-	case <-r.mirror.DoneInitial():
+	case <-mir.DoneInitial():
 	case <-ctx.Done():
 	case <-time.After(30 * time.Second):
 		r.mgr.logger.Warn("timed out waiting for initial dir scan before download", "camera", r.cam.Name)
@@ -623,7 +636,7 @@ func (r *runner) execDownload(ctx context.Context, toDl []plan.Item, byHandle ma
 			DirRoot:      cam.Dir,
 			CameraSerial: r.getSerial(),
 			CameraName:   cam.Name,
-			Filename:     filepath.Base(res.FinalPath),
+			Filename:     cand.Info.Filename,
 			ByteSize:     res.Size,
 			CaptureUnix:  res.CaptureTime.Unix(),
 			SHA256:       res.SHA256,

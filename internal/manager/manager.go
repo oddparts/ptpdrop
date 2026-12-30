@@ -2,6 +2,7 @@ package manager
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -19,6 +20,7 @@ import (
 	"oddparts.dev/ptpdrop/internal/store"
 	"oddparts.dev/ptpdrop/internal/transfer"
 	"oddparts.dev/ptpdrop/ptpip"
+	"oddparts.dev/ptpdrop/ptpip/canon"
 	"oddparts.dev/ptpdrop/ptpip/ptp"
 )
 
@@ -85,7 +87,7 @@ func (m *Manager) recordBatchSummary(s notify.Summary) {
 	r.mu.Unlock()
 	_ = m.st.TouchCameraState(context.Background(), store.CameraState{
 		CameraName:    s.Camera,
-		LastBatchJSON: fmt.Sprintf(`{"message":%q}`, s.Message),
+		LastBatchJSON: encodeMessageJSON(s.Message),
 	})
 }
 
@@ -136,9 +138,23 @@ func (m *Manager) runDaemonWorker(ctx context.Context, r *runner) {
 
 	mirror, err := dirmirror.New(r.cam.Dir, r.cam.Name, m.st, m.logger)
 	if err == nil {
+		r.mu.Lock()
 		r.mirror = mirror
+		r.mu.Unlock()
 		mirror.Start(ctx)
 		defer func() { _ = mirror.Close() }()
+	}
+
+	if r.cam.Advertise {
+		closer, aerr := canon.Advertise(ctx, canon.AdvertiseConfig{
+			FriendlyName: "ptpdrop-" + r.cam.Name,
+			ModelName:    "ptpdrop",
+		})
+		if aerr != nil {
+			r.mgr.logger.Warn("UPnP host advertisement unavailable", "camera", r.cam.Name, "error", aerr)
+		} else if closer != nil {
+			defer func() { _ = closer.Close() }()
+		}
 	}
 
 	defer r.closeSession()
@@ -455,4 +471,12 @@ func (m *Manager) RunOnce(ctx context.Context, camName string, force bool, out i
 // SetMountRefRoot overrides mount reference path for mount guard (used in tests with temp dirs on root overlay).
 func (m *Manager) SetMountRefRoot(path string) {
 	m.mountRefRoot = path
+}
+
+func encodeMessageJSON(msg string) string {
+	b, err := json.Marshal(map[string]string{"message": msg})
+	if err != nil {
+		return "{}"
+	}
+	return string(b)
 }

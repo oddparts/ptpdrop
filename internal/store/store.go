@@ -206,10 +206,11 @@ func (s *Store) RecordTransfer(ctx context.Context, t TransferRecord) error {
 	}
 	rel, err := filepath.Rel(t.DirRoot, t.LocalPath)
 	if err != nil || strings.HasPrefix(rel, "..") {
-		rel = t.Filename
+		rel = filepath.Base(t.LocalPath)
 	}
+	diskName := filepath.Base(t.LocalPath)
 	if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO dir_files (camera_name, rel_path, filename, byte_size)
-		VALUES (?, ?, ?, ?)`, t.CameraName, filepath.ToSlash(rel), t.Filename, int64(t.ByteSize)); err != nil {
+		VALUES (?, ?, ?, ?)`, t.CameraName, filepath.ToSlash(rel), diskName, int64(t.ByteSize)); err != nil {
 		return fmt.Errorf("updating dir_files on transfer: %w", err)
 	}
 	return tx.Commit()
@@ -258,8 +259,8 @@ func (s *Store) TouchCameraState(ctx context.Context, st CameraState) error {
 	_, err := s.db.ExecContext(ctx, `INSERT INTO camera_state (camera_name, camera_serial, model, last_seen_at, last_batch_json, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?)
 		ON CONFLICT(camera_name) DO UPDATE SET
-			camera_serial = excluded.camera_serial,
-			model = excluded.model,
+			camera_serial = COALESCE(NULLIF(excluded.camera_serial, ''), camera_state.camera_serial),
+			model = COALESCE(NULLIF(excluded.model, ''), camera_state.model),
 			last_seen_at = COALESCE(excluded.last_seen_at, camera_state.last_seen_at),
 			last_batch_json = excluded.last_batch_json,
 			updated_at = excluded.updated_at`,

@@ -34,6 +34,7 @@ type camBatch struct {
 }
 
 // Notifier accumulates file completions per camera and flushes debounced summaries.
+// At most one background HTTP POST runs at a time and at most one unsent summary is queued per camera.
 type Notifier struct {
 	url     string
 	quiet   time.Duration
@@ -42,8 +43,15 @@ type Notifier struct {
 	client  *http.Client
 	onFlush func(Summary)
 
-	mu    sync.Mutex
-	batch map[string]*camBatch
+	startOnce sync.Once
+	stopOnce  sync.Once
+	wake      chan struct{}
+	quit      chan struct{}
+	done      chan struct{}
+
+	mu     sync.Mutex
+	batch  map[string]*camBatch
+	queued map[string]Summary
 }
 
 // New creates a Notifier. If url is empty, summaries are logged and passed to onFlush only.
@@ -61,8 +69,16 @@ func New(url string, quiet time.Duration, token string, logger *slog.Logger, onF
 		logger:  logger,
 		client:  &http.Client{Timeout: 8 * time.Second},
 		onFlush: onFlush,
+		wake:    make(chan struct{}, 1),
+		quit:    make(chan struct{}),
+		done:    make(chan struct{}),
 		batch:   map[string]*camBatch{},
+		queued:  map[string]Summary{},
 	}
+}
+
+func (n *Notifier) ensureSender() {
+	n.startOnce.Do(func() { go n.senderLoop() })
 }
 
 func (n *Notifier) getBatchLocked(cam string) *camBatch {
@@ -98,53 +114,113 @@ func (n *Notifier) SetPending(cam string, pending int) {
 	b.pending = pending
 }
 
-func (n *Notifier) flushReady(now time.Time, force bool) {
-	type toSend struct {
-		s Summary
-		u string
-	}
-	var ready []toSend
-
-	n.mu.Lock()
-	for cam, b := range n.batch {
-		if !b.dirty || b.files == 0 {
-			continue
-		}
-		idleEnough := now.Sub(b.lastFile) >= n.quiet
-		if !force && !idleEnough {
-			continue
-		}
-		// Don't claim "safe to turn off" while files are still queued for download.
-		if b.pending > 0 && !force {
-			// Keep accumulating while still actively downloading unless quiet stalled for 4x quiet period.
-			if now.Sub(b.lastFile) < 4*n.quiet {
-				continue
-			}
-		}
-		s := makeSummary(cam, b)
-		b.files = 0
-		b.bytes = 0
-		b.extCount = map[string]int{}
-		b.dirty = false
-		ready = append(ready, toSend{s: s, u: n.url})
-	}
-	n.mu.Unlock()
-
-	for _, item := range ready {
-		n.logger.Info("batch summary", "camera", item.s.Camera, "files", item.s.Files, "bytes", item.s.Bytes, "complete", item.s.Complete, "message", item.s.Message)
-		if n.onFlush != nil {
-			n.onFlush(item.s)
-		}
-		if item.u != "" {
-			go n.post(item.u, item.s)
-		}
+// FlushCamera immediately flushes any pending batch summary for one camera (used on session close).
+func (n *Notifier) FlushCamera(cam string) {
+	s, ok := n.collectOne(cam, true)
+	if ok {
+		n.deliver([]Summary{s})
 	}
 }
 
-func (n *Notifier) post(u string, s Summary) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+func (n *Notifier) collectOne(cam string, force bool) (Summary, bool) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	b, exists := n.batch[cam]
+	if !exists {
+		return Summary{}, false
+	}
+	s, ok := takeBatch(cam, b, time.Now(), force, n.quiet)
+	return s, ok
+}
+
+func takeBatch(cam string, b *camBatch, now time.Time, force bool, quiet time.Duration) (Summary, bool) {
+	if !b.dirty || b.files == 0 {
+		return Summary{}, false
+	}
+	idleEnough := now.Sub(b.lastFile) >= quiet
+	if !force && !idleEnough {
+		return Summary{}, false
+	}
+	if b.pending > 0 && !force {
+		// Keep accumulating while still actively downloading unless quiet stalled for 4x quiet period.
+		if now.Sub(b.lastFile) < 4*quiet {
+			return Summary{}, false
+		}
+	}
+	s := makeSummary(cam, b)
+	b.files = 0
+	b.bytes = 0
+	b.extCount = map[string]int{}
+	b.dirty = false
+	return s, true
+}
+
+func (n *Notifier) flushReady(now time.Time, force bool) {
+	var ready []Summary
+	n.mu.Lock()
+	for cam, b := range n.batch {
+		if s, ok := takeBatch(cam, b, now, force, n.quiet); ok {
+			ready = append(ready, s)
+		}
+	}
+	n.mu.Unlock()
+	n.deliver(ready)
+}
+
+func (n *Notifier) deliver(items []Summary) {
+	if len(items) == 0 {
+		return
+	}
+	for _, s := range items {
+		n.logger.Info("batch summary", "camera", s.Camera, "files", s.Files, "bytes", s.Bytes, "complete", s.Complete, "message", s.Message)
+		if n.onFlush != nil {
+			n.onFlush(s)
+		}
+	}
+	if n.url == "" {
+		return
+	}
+	n.ensureSender()
+	n.mu.Lock()
+	for _, s := range items {
+		// At most one queued unsent summary per camera; keep the newest.
+		n.queued[s.Camera] = s
+	}
+	n.mu.Unlock()
+	select {
+	case n.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (n *Notifier) senderLoop() {
+	defer close(n.done)
+	for {
+		n.mu.Lock()
+		var next *Summary
+		for _, s := range n.queued {
+			sc := s
+			next = &sc
+			delete(n.queued, s.Camera)
+			break
+		}
+		n.mu.Unlock()
+		if next == nil {
+			select {
+			case <-n.wake:
+				continue
+			case <-n.quit:
+				return
+			}
+		}
+		n.post(*next)
+	}
+}
+
+func (n *Notifier) post(s Summary) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader([]byte(s.Message)))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, n.url, bytes.NewReader([]byte(s.Message)))
 	if err != nil {
 		n.logger.Warn("building ntfy request failed", "error", err)
 		return
@@ -165,7 +241,7 @@ func (n *Notifier) post(u string, s Summary) {
 	}
 }
 
-// Run runs the debounce loop until ctx is canceled.
+// Run runs the debounce loop until ctx is canceled, then flushes and gives queued posts a brief grace period.
 func (n *Notifier) Run(ctx context.Context) {
 	t := time.NewTicker(time.Second)
 	defer t.Stop()
@@ -173,6 +249,11 @@ func (n *Notifier) Run(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			n.flushReady(time.Now(), true)
+			n.stopOnce.Do(func() { close(n.quit) })
+			select {
+			case <-n.done:
+			case <-time.After(3 * time.Second):
+			}
 			return
 		case now := <-t.C:
 			n.flushReady(now, false)
@@ -191,9 +272,9 @@ func makeSummary(cam string, b *camBatch) Summary {
 		msg += " uploaded — safe to turn off"
 	} else {
 		title = fmt.Sprintf("ptpdrop: %s upload incomplete", cam)
-		msg = fmt.Sprintf("%s: %d files uploaded, %d still on card — will resume when camera reconnects", cam, b.files, b.pending)
+		msg = fmt.Sprintf("%s: %d %s uploaded, %d still on card — will resume when camera reconnects", cam, b.files, plural(b.files), b.pending)
 	}
-	if complete && len(b.extCount) > 0 {
+	if len(b.extCount) > 0 {
 		msg += " (" + extBreakdown(b.extCount) + ")"
 	}
 	return Summary{

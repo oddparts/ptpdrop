@@ -415,6 +415,9 @@ func List(ctx context.Context, opts ListOptions, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if strings.TrimSpace(opts.Camera) == "" {
+		return errors.New("--camera NAME is required")
+	}
 	cam := cfg.CameraByName(opts.Camera)
 	if cam == nil {
 		return fmt.Errorf("unknown camera %q in config", opts.Camera)

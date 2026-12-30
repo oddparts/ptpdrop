@@ -23,6 +23,8 @@ layout = "flat"                 # flat | year | month | date | folder | camera_y
 # dir_template = ""             # optional custom relative dir template overriding layout
 # filename_template = "{{ .Filename }}"
 # guid = "00112233-4455-6677-8899-000000000000" # defaults to airnef GUID; override for fresh pairing if needed
+remote_mode = false              # send Canon SetRemoteMode(1) after OpenSession if body needs it
+event_mode = false               # send Canon SetEventMode(1) after OpenSession if body needs it
 
 [[cameras]]
 name = "g9x"
@@ -31,3 +33,4 @@ dir = "/photos/g9x"             # bound to host /srv/photos/powershot
 extensions = [".JPG", ".MP4"]
 mode = "all"
 layout = "flat"
+# advertise = true               # broadcast SSDP/UPnP host presence if G9 X "Select a Device" pairing list needs it

@@ -66,6 +66,7 @@ type Camera struct {
 	GUID             ptpip.GUID `toml:"guid"`
 	RemoteMode       bool       `toml:"remote_mode"`
 	EventMode        bool       `toml:"event_mode"`
+	Advertise        bool       `toml:"advertise"`
 
 	// Templates is the precompiled layout template set, populated by Validate.
 	Templates *layout.Templates `toml:"-"`

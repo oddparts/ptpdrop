@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,6 +21,9 @@ import (
 
 // DefaultChunkSize is the GetPartialObject piece size (1 MiB).
 const DefaultChunkSize = uint32(1 << 20)
+
+// PTP GetPartialObject carries a uint32 offset on the wire; larger objects must stream from 0 via GetObject.
+var wholeObjectThreshold = uint64(math.MaxUint32)
 
 const partialDirName = ".ptpdrop-partial"
 
@@ -157,39 +161,59 @@ func DownloadFile(
 		return nil, err
 	}
 
-	var piece bytes.Buffer
-	for uint64(written) < t.Info.Size {
-		if err := ctx.Err(); err != nil {
+	if t.Info.Size >= wholeObjectThreshold {
+		if err := f.Truncate(0); err != nil {
+			return nil, fmt.Errorf("resetting partial before whole-object stream: %w", err)
+		}
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
 			return nil, err
 		}
-		rem := t.Info.Size - uint64(written)
-		want := chunkSize
-		if uint64(want) > rem {
-			want = uint32(rem)
-		}
-		piece.Reset()
-		n, err := cam.GetPartialObject(ctx, t.Handle, uint32(written), want, &piece)
+		hasher.Reset()
+		cw := &wholeStreamWriter{w: io.MultiWriter(f, hasher), limit: t.Info.Size}
+		n, err := cam.GetObject(ctx, t.Handle, cw)
 		if err != nil {
-			return nil, fmt.Errorf("GetPartialObject at offset %d: %w", written, err)
+			_ = f.Truncate(0)
+			return nil, fmt.Errorf("GetObject stream failed: %w", err)
 		}
-		if uint32(piece.Len()) != want || uint32(n) != want {
-			// Do not write short piece: .part stays on the last complete chunk boundary.
-			return nil, fmt.Errorf("short chunk from camera at offset %d: got %d bytes, want %d", written, piece.Len(), want)
+		if uint64(n) != t.Info.Size || cw.n != t.Info.Size {
+			_ = f.Truncate(0)
+			return nil, fmt.Errorf("GetObject stream size %d != expected %d", cw.n, t.Info.Size)
 		}
-		wb, werr := f.Write(piece.Bytes())
-		if werr != nil {
-			return nil, fmt.Errorf("writing chunk to partial file: %w", werr)
+	} else {
+		var piece bytes.Buffer
+		for uint64(written) < t.Info.Size {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			rem := t.Info.Size - uint64(written)
+			want := chunkSize
+			if uint64(want) > rem {
+				want = uint32(rem)
+			}
+			piece.Reset()
+			n, err := cam.GetPartialObject(ctx, t.Handle, uint32(written), want, &piece)
+			if err != nil {
+				return nil, fmt.Errorf("GetPartialObject at offset %d: %w", written, err)
+			}
+			if uint32(piece.Len()) != want || uint32(n) != want {
+				// Do not write short piece: .part stays on the last complete chunk boundary.
+				return nil, fmt.Errorf("short chunk from camera at offset %d: got %d bytes, want %d", written, piece.Len(), want)
+			}
+			wb, werr := f.Write(piece.Bytes())
+			if werr != nil {
+				return nil, fmt.Errorf("writing chunk to partial file: %w", werr)
+			}
+			if wb != int(want) {
+				return nil, io.ErrShortWrite
+			}
+			_, _ = hasher.Write(piece.Bytes())
+			written += int64(want)
+			if onProgress != nil {
+				onProgress(uint64(written), t.Info.Size)
+			}
 		}
-		if wb != int(want) {
-			return nil, io.ErrShortWrite
-		}
-		_, _ = hasher.Write(piece.Bytes())
-		written += int64(want)
-		if onProgress != nil {
-			onProgress(uint64(written), t.Info.Size)
-		}
-	}
 
+	}
 	if err := f.Sync(); err != nil {
 		return nil, fmt.Errorf("fsync partial file: %w", err)
 	}
@@ -272,4 +296,19 @@ func hashFileSHA256(p string) (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+type wholeStreamWriter struct {
+	w     io.Writer
+	limit uint64
+	n     uint64
+}
+
+func (w *wholeStreamWriter) Write(p []byte) (int, error) {
+	if w.n+uint64(len(p)) > w.limit {
+		return 0, fmt.Errorf("object stream exceeded expected size %d", w.limit)
+	}
+	n, err := w.w.Write(p)
+	w.n += uint64(n)
+	return n, err
 }
