@@ -1,0 +1,278 @@
+diff --git a/src/ops.c b/src/ops.c
+index 85ae78e..613da05 100644
+--- a/src/ops.c
++++ b/src/ops.c
+@@ -174,7 +174,7 @@ int ptp_deviceinfo_write(vcam *cam, ptpcontainer *ptp) {
+ 	x += put_16bit_le(data + x, 0x64); /* StandardVersion */
+ 	x += put_32bit_le(data + x, cam->vendor_extension_id ? cam->vendor_extension_id : PTP_VENDOR_MICROSOFT); /* VendorExtensionID */
+ 	x += put_16bit_le(data + x, cam->vendor_extension_version ? cam->vendor_extension_version : 0x64); /* VendorExtensionVersion */
+-	x += put_string(data + x, cam->extension); /* VendorExtensionDesc */
++	x += put_string(data + x, cam->extension[0] ? cam->extension : "canon.com: 1.0;"); /* VendorExtensionDesc */
+ 	x += put_16bit_le(data + x, 0);		/* FunctionalMode */
+ 
+ 	opcodes = malloc(cam->opcodes->length * sizeof(uint16_t));
+@@ -658,12 +658,7 @@ int ptp_getobjectinfo_write(vcam *cam, ptpcontainer *ptp) {
+ 	x += put_string(data + x, xdate); /* ModificationDate */
+ #endif
+ 
+-	// Orientation tag
+-	if (imageheight > imagewidth) {
+-		x += put_string(data + x, "Orientation: 8");
+-	} else {
+-		x += put_string(data + x, "Orientation: 1");
+-	}
++	// Standard ObjectInfo ends at ModificationDate; omit trailing vendor orientation string.
+ 
+ 	ptp_senddata(cam, ptp->code, data, x);
+ 	free(data);
+diff --git a/src/packet.c b/src/packet.c
+index 35957b9..338db3e 100644
+--- a/src/packet.c
++++ b/src/packet.c
+@@ -5,6 +5,7 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include <stdint.h>
++#include <stddef.h>
+ 
+ #include <vcam.h>
+ 
+@@ -80,13 +81,19 @@ void *conv_usb_packet_to_ip(char *buffer, int length, int *outlength) {
+ 
+ 		return (void *)newpkt;
+ 	} else if (c->type == PTP_PACKET_TYPE_RESPONSE) {
+-		struct PtpIpResponseContainer *resp = (struct PtpIpResponseContainer *)malloc(14);
++		int rparams_len = (int)c->length - 12;
++		if (rparams_len < 0) rparams_len = 0;
++		int ip_len = (int)offsetof(struct PtpIpResponseContainer, params) + rparams_len;
++		struct PtpIpResponseContainer *resp = (struct PtpIpResponseContainer *)malloc(ip_len);
+ 
+-		resp->length = 14;
+-		(*outlength) = (int)resp->length;
++		resp->length = ip_len;
++		(*outlength) = ip_len;
+ 		resp->type = PTPIP_COMMAND_RESPONSE;
+ 		resp->code = c->code;
+ 		resp->transaction = c->transaction;
++		if (rparams_len > 0) {
++			memcpy(((uint8_t *)resp) + offsetof(struct PtpIpResponseContainer, params), ((uint8_t *)buffer) + 12, rparams_len);
++		}
+ 
+ 		return (void *)resp;
+ 	} else if (c->type == PTP_PACKET_TYPE_COMMAND) {
+diff --git a/src/ptpip.c b/src/ptpip.c
+index 5062b89..9478692 100644
+--- a/src/ptpip.c
++++ b/src/ptpip.c
+@@ -56,62 +56,55 @@ static int ptpip_cmd_read(vcam *cam, void *to, int length) {
+ 	return rc;
+ }
+ 
++
++static int tcp_send_exact(int fd, const void *buf, size_t length) {
++	const uint8_t *p = (const uint8_t *)buf;
++	while (length > 0) {
++		ssize_t n = send(fd, p, length, 0);
++		if (n < 0 && errno == EINTR) continue;
++		if (n <= 0) {
++			perror("Error sending data to client");
++			return -1;
++		}
++		p += n;
++		length -= (size_t)n;
++	}
++	return 0;
++}
++
++static int tcp_recv_exact(int fd, void *buf, size_t length) {
++	uint8_t *p = (uint8_t *)buf;
++	while (length > 0) {
++		ssize_t n = recv(fd, p, length, 0);
++		if (n < 0 && errno == EINTR) continue;
++		if (n <= 0) return -1;
++		p += n;
++		length -= (size_t)n;
++	}
++	return 0;
++}
++
+ static void *tcp_receive_single_packet(int client_socket, int *length) {
+-	// Read packet length (from the app, which is the initiator)
+-	uint32_t packet_length;
+-	ssize_t size;
+-	for (int i = 0; i < 10; i++) {
+-		size = recv(client_socket, &packet_length, sizeof(uint32_t), 0);
+-
+-		#ifdef TCP_NOISY
+-		vcam_log("Read %d\n", size);
+-		#endif
+-
+-		if (size == 0) {
+-			vcam_log("Initiator isn't sending anything, trying again");
+-			usleep(1000 * 500); // 1s
+-			continue;
+-		}
+-
+-		if (size < 0) {
+-			perror("Error reading data from socket");
+-			return NULL;
+-		}
+-
+-		if (size != 4) {
+-			vcam_log("Couldn't read 4 bytes, only got %d", size);
+-			return NULL;
+-		}
+-
+-		break;
++	uint32_t packet_length = 0;
++	if (tcp_recv_exact(client_socket, &packet_length, sizeof(packet_length)) < 0) {
++		return NULL;
+ 	}
+-
+-	if (size < 4) {
+-		vcam_log("Didn't read enough of packet");
++	if (packet_length < 8) {
++		vcam_log("Invalid PTP/IP packet length %u", packet_length);
+ 		return NULL;
+ 	}
+ 
+-	// Allocate the rest of the packet to read
+-	uint8_t *buffer = malloc(size + packet_length);
++	uint8_t *buffer = malloc(packet_length);
+ 	if (buffer == NULL) abort();
+-	((uint32_t *)buffer)[0] = packet_length;
++	memcpy(buffer, &packet_length, sizeof(packet_length));
+ 
+-	// Continue reading the rest of the data
+-	size += recv(client_socket, buffer + size, packet_length - size, 0);
+-#ifdef TCP_NOISY
+-	vcam_log("Read %d\n", size);
+-#endif
+-
+-	(*length) = size;
+-
+-	if (size < 0) {
+-		perror("Error reading data from socket");
+-		return NULL;
+-	} else if (size != packet_length) {
+-		vcam_log("Couldn't read the rest of the packet, only got %d", size);
++	if (tcp_recv_exact(client_socket, buffer + 4, packet_length - 4) < 0) {
++		vcam_log("Couldn't read the rest of the packet");
++		free(buffer);
+ 		return NULL;
+ 	}
+ 
++	(*length) = packet_length;
+ 	return buffer;
+ }
+ 
+@@ -125,6 +118,8 @@ static int tcp_receive_all(vcam *cam, int client_socket) {
+ 
+ 	struct PtpIpBulkContainer *bc = (struct PtpIpBulkContainer *)buffer;
+ 	if (bc->type == PTPIP_COMMAND_REQUEST) {
++		// vcam's USB core stamps data/response packets with cam->seqnr, not the request txid.
++		cam->seqnr = bc->transaction;
+ 		void *new_buffer = conv_ip_cmd_packet_to_usb(buffer, packet_length, &packet_length);
+ 
+ 		// Route the read data into the vcam. The camera is the responder,
+@@ -215,13 +210,11 @@ static void *ptpip_cmd_read_single_packet(vcam *cam, int *length) {
+ static int tcp_send_all(vcam *cam, int client_socket) {
+ 	// Wait until 'hello' packet is sent
+ 	if (priv(cam)->left_of_init_packet) {
+-		int size = send(client_socket, priv(cam)->socket_init_resp, priv(cam)->left_of_init_packet, 0);
+-		if (size <= 0) {
+-			perror("Error sending data to client");
++		if (tcp_send_exact(client_socket, priv(cam)->socket_init_resp, priv(cam)->left_of_init_packet) < 0) {
+ 			return -1;
+ 		}
+ 
+-		priv(cam)->left_of_init_packet -= size;
++		priv(cam)->left_of_init_packet = 0;
+ 		return 0;
+ 	}
+ 
+@@ -234,9 +227,8 @@ static int tcp_send_all(vcam *cam, int client_socket) {
+ 	void *new_buffer = conv_usb_packet_to_ip(buffer, packet_length, &packet_length);
+ 
+ 	// Send our response to the initiator
+-	int size = send(client_socket, new_buffer, packet_length, 0);
+-	if (size <= 0) {
+-		perror("Error sending data to client");
++	if (tcp_send_exact(client_socket, new_buffer, packet_length) < 0) {
++		free(new_buffer);
+ 		return -1;
+ 	}
+ 
+@@ -258,9 +250,8 @@ static int tcp_send_all(vcam *cam, int client_socket) {
+ 		new_buffer = conv_usb_packet_to_ip(buffer, packet_length, &packet_length);
+ 
+ 		// And finally send our response to the initiator
+-		size = send(client_socket, new_buffer, packet_length, 0);
+-		if (size <= 0) {
+-			perror("Error sending data to client");
++		if (tcp_send_exact(client_socket, new_buffer, packet_length) < 0) {
++			free(new_buffer);
+ 			return -1;
+ 		}
+ 
+@@ -309,10 +300,9 @@ static int new_ptp_tcp_socket(int port) {
+ }
+ 
+ static int ack_event_socket(int client_event_socket) {
+-	struct PtpIpHeader init;
+-	ssize_t size = recv(client_event_socket, &init, 12, 0);
+-	if (size != 12) {
+-		vcam_log("Failed to read socket init: %d", size);
++	uint8_t init[12];
++	if (tcp_recv_exact(client_event_socket, init, sizeof(init)) < 0) {
++		vcam_log("Failed to read socket init");
+ 		return -1;
+ 	}
+ 
+@@ -323,8 +313,7 @@ static int ack_event_socket(int client_event_socket) {
+ 		PTPIP_INIT_EVENT_ACK
+ 	};
+ 
+-	size = send(client_event_socket, ack, sizeof(ack), 0);	
+-	if (size != sizeof(ack)) {
++	if (tcp_send_exact(client_event_socket, ack, sizeof(ack)) < 0) {
+ 		vcam_log("Failed to send socket ack");
+ 		return -1;
+ 	}
+@@ -340,18 +329,32 @@ static void *bind_event_socket_thread(void *arg) {
+ 	int server_socket = *((int *)arg);
+ 	vcam_log("Waiting for event socket on new thread...");
+ 	int client_event_socket = accept(server_socket, (struct sockaddr *)&client_address, &client_address_length);
+-	if (ack_event_socket(client_event_socket)) {
++	if (client_event_socket < 0 || ack_event_socket(client_event_socket)) {
++		if (client_event_socket >= 0) close(client_event_socket);
+ 		return NULL;
+ 	}
+ 
+ 	vcam_log("Event socket accepted from %s:%d\n", inet_ntoa(client_address.sin_addr), ntohs(client_address.sin_port));
+ 
+-	// Canon devices don't seem to send any events
++	// Answer ProbeRequest keepalives and exit thread cleanly when event socket closes.
+ 	while (1) {
+-		vcam_log("Event thread sleeping");
+-		usleep(1000 * 1000);
++		uint32_t hdr[2];
++		if (tcp_recv_exact(client_event_socket, hdr, sizeof(hdr)) < 0) break;
++
++		uint32_t body_len = 0;
++		if (hdr[0] >= 8) body_len = hdr[0] - 8;
++		if (body_len > 65536) break;
++
++		uint8_t body[65536];
++		if (body_len > 0 && tcp_recv_exact(client_event_socket, body, body_len) < 0) break;
++
++		if (hdr[1] == PTPIP_PING) {
++			uint32_t pong[2] = { 8, PTPIP_PONG };
++			if (tcp_send_exact(client_event_socket, pong, sizeof(pong)) < 0) break;
++		}
+ 	}
+ 
++	close(client_event_socket);
+ 	return NULL;
+ }
+ 
