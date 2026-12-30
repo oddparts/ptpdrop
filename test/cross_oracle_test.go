@@ -27,7 +27,7 @@ import (
 func startFakeCameraProc(t *testing.T, bin string, listenAddr, dir string) *exec.Cmd {
 	t.Helper()
 	cmd := exec.Command(bin, "--listen", listenAddr, "--dir", dir, "--model", "Canon EOS 6D Mark II", "--serial", "424242")
-	var out bytes.Buffer
+	var out safeBuffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out
 	require.NoError(t, cmd.Start(), "starting fake-camera: %s", out.String())
@@ -157,7 +157,7 @@ func TestCrossOracleToxiproxyFaultMatrix(t *testing.T) {
 	// Start Toxiproxy server API on a free port.
 	apiPort := freePort(t)
 	toxProc := exec.Command(toxBin, "-host", "127.0.0.1", "-port", strconv.Itoa(apiPort))
-	var tlog bytes.Buffer
+	var tlog safeBuffer
 	toxProc.Stdout = &tlog
 	toxProc.Stderr = &tlog
 	require.NoError(t, toxProc.Start())
@@ -350,6 +350,11 @@ func checkTsharkDissection(t *testing.T, fakeCamBin string) {
 	ready := make(chan struct{}, 1)
 	var capMu sync.Mutex
 	var capLines []string
+	capSnapshot := func() []string {
+		capMu.Lock()
+		defer capMu.Unlock()
+		return append([]string(nil), capLines...)
+	}
 	go func() {
 		sc := bufio.NewScanner(stderrPipe)
 		for sc.Scan() {
@@ -368,9 +373,8 @@ func checkTsharkDissection(t *testing.T, fakeCamBin string) {
 	select {
 	case <-ready:
 	case <-time.After(5 * time.Second):
-		capMu.Lock()
 		_ = capCmd.Process.Kill()
-		t.Fatalf("tcpdump did not report listening: %v", capLines)
+		t.Fatalf("tcpdump did not report listening: %v", capSnapshot())
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -400,7 +404,7 @@ func checkTsharkDissection(t *testing.T, fakeCamBin string) {
 		require.NoError(t, werr, "tcpdump exited with error")
 	case <-time.After(20 * time.Second):
 		_ = capCmd.Process.Kill()
-		t.Fatalf("tcpdump did not capture 40 packets within 20s; stderr: %v", capLines)
+		t.Fatalf("tcpdump did not capture 40 packets within 20s; stderr: %v", capSnapshot())
 	}
 
 	mal := exec.Command(tsharkPath, "-r", pcapFile, "-Y", "_ws.malformed", "-T", "fields", "-e", "frame.number")
@@ -420,6 +424,6 @@ func checkTsharkDissection(t *testing.T, fakeCamBin string) {
 	if okText != "" {
 		lines = len(strings.Split(okText, "\n"))
 	}
-	require.GreaterOrEqual(t, lines, 8, "expected many PTP/IP frames dissected by Wireshark, got %d (tcpdump stderr: %v)", lines, capLines)
+	require.GreaterOrEqual(t, lines, 8, "expected many PTP/IP frames dissected by Wireshark, got %d (tcpdump stderr: %v)", lines, capSnapshot())
 	t.Logf("Wireshark dissected %d PTP/IP frames with zero malformed packets", lines)
 }

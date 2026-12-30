@@ -27,7 +27,7 @@ func startToxExtraToxiproxy(t *testing.T) *toxiproxy.Client {
 	require.NoError(t, err, "toxiproxy-server binary must be on PATH in test image")
 	apiPort := freePort(t)
 	cmd := exec.Command(toxBin, "-host", "127.0.0.1", "-port", strconv.Itoa(apiPort))
-	var tlog bytes.Buffer
+	var tlog safeBuffer
 	cmd.Stdout = &tlog
 	cmd.Stderr = &tlog
 	require.NoError(t, cmd.Start())
@@ -51,7 +51,7 @@ func startToxExtraCameraArgs(t *testing.T, bin, listenAddr, dir string, extra ..
 	t.Helper()
 	args := append([]string{"--listen", listenAddr, "--dir", dir, "--model", "Canon EOS 6D Mark II", "--serial", "424242"}, extra...)
 	cmd := exec.Command(bin, args...)
-	var camLog bytes.Buffer
+	var camLog safeBuffer
 	cmd.Stdout = &camLog
 	cmd.Stderr = &camLog
 	require.NoError(t, cmd.Start())
