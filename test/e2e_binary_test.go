@@ -21,15 +21,17 @@ import (
 
 func pickStorageTestRoot(t *testing.T) string {
 	t.Helper()
-	var rootSt syscall.Statfs_t
-	if err := syscall.Statfs("/", &rootSt); err != nil {
-		t.Fatal(err)
-	}
+	rfi, err := os.Stat("/")
+	require.NoError(t, err)
+	rst := rfi.Sys().(*syscall.Stat_t)
 	for _, base := range []string{"/dev/shm", os.TempDir(), "/var/tmp"} {
-		var st syscall.Statfs_t
-		if err := syscall.Statfs(base, &st); err == nil && st.Dev != rootSt.Dev {
-			d, err := os.MkdirTemp(base, "ptpdrop-e2e-")
-			require.NoError(t, err)
+		bi, berr := os.Stat(base)
+		if berr != nil {
+			continue
+		}
+		if ds, ok := bi.Sys().(*syscall.Stat_t); ok && ds.Dev != rst.Dev {
+			d, merr := os.MkdirTemp(base, "ptpdrop-e2e-")
+			require.NoError(t, merr)
 			return d
 		}
 	}

@@ -1,6 +1,7 @@
 package test
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -67,6 +69,7 @@ func TestCrossOracleAirnefClient(t *testing.T) {
 	root := t.TempDir()
 	fixtures := filepath.Join(root, "fixtures")
 	outDir := filepath.Join(root, "airnef-out")
+	require.NoError(t, os.MkdirAll(outDir, 0o755))
 	require.NoError(t, os.MkdirAll(fixtures, 0o755))
 
 	files := map[string]int{
@@ -177,12 +180,20 @@ func TestCrossOracleToxiproxyFaultMatrix(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = proxy.Delete() }()
 
-	dialProxy := func(c context.Context) (*ptpip.Conn, *ptp.Client) {
-		conn, err := ptpip.Dial(c, listen, ptpip.WithGUID(canon.DefaultGUID))
-		require.NoError(t, err)
+	dialProxy := func(c context.Context) (*ptpip.Conn, *ptp.Client, error) {
+		conn, err := ptpip.Dial(c, listen, ptpip.WithGUID(canon.DefaultGUID), ptpip.WithIOTimeout(15*time.Second))
+		if err != nil {
+			return nil, nil, err
+		}
 		cli := ptp.NewClient(conn)
-		require.NoError(t, canon.OpenSession(c, cli, canon.SessionOpts{}))
-		return conn, cli
+		octx, oc := context.WithTimeout(c, 15*time.Second)
+		err = canon.OpenSession(octx, cli, canon.SessionOpts{})
+		oc()
+		if err != nil {
+			_ = conn.Close()
+			return nil, nil, err
+		}
+		return conn, cli, nil
 	}
 	findHandle := func(cli *ptp.Client) (uint32, ptp.ObjectInfo) {
 		sids, err := cli.GetStorageIDs(ctx)
@@ -200,10 +211,11 @@ func TestCrossOracleToxiproxyFaultMatrix(t *testing.T) {
 		return 0, ptp.ObjectInfo{}
 	}
 
-	// 1. Bandwidth shaping at 2500 KB/s (~2.5 MB/s camera Wi-Fi speed): verify byte-exact and non-instant speed.
+	// 1. Bandwidth shaping at 2500 KB/s (~2.5 MB/s camera Wi-Fi speed).
 	_, err = proxy.AddToxic("bw", "bandwidth", "downstream", 1.0, toxiproxy.Attributes{"rate": int64(2500)})
 	require.NoError(t, err)
-	connB, cliB := dialProxy(ctx)
+	connB, cliB, berr := dialProxy(ctx)
+	require.NoError(t, berr)
 	h, inf := findHandle(cliB)
 	dirB := t.TempDir()
 	start := time.Now()
@@ -219,27 +231,39 @@ func TestCrossOracleToxiproxyFaultMatrix(t *testing.T) {
 	require.Greater(t, elapsed, 700*time.Millisecond, "bandwidth toxic rate=2500 KB/s did not slow 4 MiB download (%s)", elapsed)
 	_ = proxy.RemoveToxic("bw")
 
-	// 2. limit_data exact-byte cuts (reset_peer too) across retries: .part resume must be byte-exact.
+	// 2. limit_data exact-byte cuts across retries: .part resume must be byte-exact and monotonically grow.
 	rng := rand.New(rand.NewPCG(42, 99))
 	cutDir := t.TempDir()
+	const cutChunk = uint32(256 * 1024)
 	attempt := 0
 	var lastRes *transfer.Result
+	var prevPartial int64
 	for lastRes == nil {
 		attempt++
-		require.LessOrEqual(t, attempt, 25, "too many fault retries without completing download")
-		cut := int64(200_000 + rng.IntN(len(raw)-600_000))
+		require.LessOrEqual(t, attempt, 80, "too many fault retries without completing download")
 		_ = proxy.RemoveToxic("cut")
-		_, err := proxy.AddToxic("cut", "limit_data", "downstream", 1.0, toxiproxy.Attributes{"bytes": cut})
-		require.NoError(t, err)
 
-		c, cli := dialProxy(ctx)
+		c, cli, derr := dialProxy(ctx)
+		if derr != nil {
+			t.Logf("attempt %d dial retry after link close: %v", attempt, derr)
+			time.Sleep(100 * time.Millisecond)
+			continue
+		}
 		h, inf = findHandle(cli)
+		cut := int64(300_000 + rng.IntN(900_000)) // always >= one 256 KiB chunk so verified progress grows.
+		_, aerr := proxy.AddToxic("cut", "limit_data", "downstream", 1.0, toxiproxy.Attributes{"bytes": cut})
+		require.NoError(t, aerr)
+
 		res, derr := transfer.DownloadFile(ctx, cli, transfer.Task{
 			Handle: h, Info: inf, Dir: cutDir, TargetRel: "IMG_7777.CR2", CameraName: "6d2",
-		}, transfer.DefaultChunkSize, nil)
+		}, cutChunk, nil)
 		_ = c.Close()
+		_ = proxy.RemoveToxic("cut")
 		if derr != nil {
-			t.Logf("attempt %d: cut at %d bytes produced expected error (%v); partial preserved", attempt, cut, derr)
+			pSz := partialBytesOnDisk(cutDir)
+			require.GreaterOrEqual(t, pSz, prevPartial, ".part lost verified chunk progress")
+			require.Greater(t, pSz, prevPartial, "cut smaller than one chunk despite bounds")
+			prevPartial = pSz
 			continue
 		}
 		lastRes = res
@@ -248,83 +272,154 @@ func TestCrossOracleToxiproxyFaultMatrix(t *testing.T) {
 	gotCut, err := os.ReadFile(lastRes.FinalPath)
 	require.NoError(t, err)
 	require.True(t, bytes.Equal(gotCut, raw), "resumed file after %d cuts is not byte-identical", attempt)
-	require.Greater(t, attempt, 1, "expected at least one injected drop to actually interrupt a transfer")
+	require.Greater(t, attempt, 1, "expected at least one injected drop to interrupt a transfer")
+	t.Logf("completed byte-exact download after %d injected mid-transfer cuts", attempt-1)
 
 	// 3. reset_peer toxic mid-transfer then clean recovery.
-	_, err = proxy.AddToxic("rst", "reset_peer", "downstream", 1.0, toxiproxy.Attributes{"timeout": 0})
-	require.NoError(t, err)
 	dirR := t.TempDir()
-	c, cli := dialProxy(ctx)
-	h, inf = findHandle(cli)
-	_, err = transfer.DownloadFile(ctx, cli, transfer.Task{
-		Handle: h, Info: inf, Dir: dirR, TargetRel: "IMG_7777.CR2",
+	cr, clr, rerr := dialProxy(ctx)
+	require.NoError(t, rerr)
+	hr, infr := findHandle(clr)
+	_, err = proxy.AddToxic("rst", "reset_peer", "downstream", 1.0, toxiproxy.Attributes{"timeout": 300})
+	require.NoError(t, err)
+	_, err = transfer.DownloadFile(ctx, clr, transfer.Task{
+		Handle: hr, Info: infr, Dir: dirR, TargetRel: "IMG_7777.CR2",
 	}, transfer.DefaultChunkSize, nil)
-	_ = c.Close()
+	_ = cr.Close()
 	require.Error(t, err, "reset_peer should break download")
 	_ = proxy.RemoveToxic("rst")
 
-	c2, cli2 := dialProxy(ctx)
-	defer func() { _ = c2.Close() }()
-	resR, err := transfer.DownloadFile(ctx, cli2, transfer.Task{
-		Handle: h, Info: inf, Dir: dirR, TargetRel: "IMG_7777.CR2",
-	}, transfer.DefaultChunkSize, nil)
-	require.NoError(t, err)
+	// Clean retry on fresh session (fresh TCP proxy links have fresh reset_peer counters once removed).
+	var resR *transfer.Result
+	for k := 0; k < 8; k++ {
+		c2, cli2, derr := dialProxy(ctx)
+		if derr != nil {
+			time.Sleep(100 * time.Millisecond)
+			continue
+		}
+		resR, err = transfer.DownloadFile(ctx, cli2, transfer.Task{
+			Handle: hr, Info: infr, Dir: dirR, TargetRel: "IMG_7777.CR2",
+		}, transfer.DefaultChunkSize, nil)
+		_ = c2.Close()
+		if err == nil {
+			break
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+	require.NoError(t, err, "clean retry after removing reset_peer failed")
+	require.NotNil(t, resR)
 	gotR, _ := os.ReadFile(resR.FinalPath)
 	require.True(t, bytes.Equal(gotR, raw))
 
 	// 4. Wireshark tshark dissection on pcap if tcpdump/tshark capture permitted.
-	checkTsharkDissection(t, proxyPort)
+	checkTsharkDissection(t, bin)
 }
 
-func checkTsharkDissection(t *testing.T, port int) {
+func partialBytesOnDisk(dir string) int64 {
+	var total int64
+	files, err := os.ReadDir(filepath.Join(dir, ".ptpdrop-partial"))
+	if err != nil {
+		return 0
+	}
+	for _, f := range files {
+		if info, ierr := f.Info(); ierr == nil {
+			total += info.Size()
+		}
+	}
+	return total
+}
+
+func checkTsharkDissection(t *testing.T, fakeCamBin string) {
 	t.Helper()
 	tsharkPath, err := exec.LookPath("tshark")
-	if err != nil {
-		t.Log("tshark not installed; skipping pcap dissection check")
-		return
-	}
-	tcpdumpPath, err := exec.LookPath("tcpdump")
-	if err != nil {
-		t.Log("tcpdump not installed; skipping pcap dissection check")
-		return
-	}
-	pcapFile := filepath.Join(t.TempDir(), "ptpip.pcap")
-	capCmd := exec.Command(tcpdumpPath, "-i", "lo", "-s", "160", "-U", "-w", pcapFile, "tcp", "port", strconv.Itoa(port))
-	if err := capCmd.Start(); err != nil {
-		t.Logf("tcpdump start failed: %v; skipping", err)
-		return
-	}
-	time.Sleep(400 * time.Millisecond)
-
-	// Generate client traffic through proxy during capture.
-	conn, err := ptpip.Dial(context.Background(), "127.0.0.1:"+strconv.Itoa(port), ptpip.WithGUID(canon.DefaultGUID))
-	if err == nil {
-		cli := ptp.NewClient(conn)
-		cctx, cc := context.WithTimeout(context.Background(), 10*time.Second)
-		_ = canon.OpenSession(cctx, cli, canon.SessionOpts{})
-		sids, _ := cli.GetStorageIDs(cctx)
-		if len(sids) > 0 {
-			_, _ = cli.AllObjectHandles(cctx, sids[0])
-		}
-		cc()
-		_ = conn.Close()
-	}
-	time.Sleep(400 * time.Millisecond)
-	_ = capCmd.Process.Kill()
-	_ = capCmd.Wait()
-
-	if fi, err := os.Stat(pcapFile); err != nil || fi.Size() == 0 {
-		t.Logf("no pcap captured (likely missing capture caps in rootless container); skipping")
-		return
-	}
-	mal := exec.Command(tsharkPath, "-r", pcapFile, "-Y", "_ws.malformed")
-	mout, err := mal.CombinedOutput()
-	require.NoError(t, err, "tshark failed: %s", string(mout))
-	require.Empty(t, strings.TrimSpace(string(mout)), "Wireshark reported malformed PTP/IP frames:\n%s", string(mout))
-
-	okFrames := exec.Command(tsharkPath, "-r", pcapFile, "-Y", "ptpip")
-	fo, err := okFrames.CombinedOutput()
 	require.NoError(t, err)
-	require.NotEmpty(t, strings.TrimSpace(string(fo)), "expected Wireshark to dissect PTP/IP frames")
-	t.Logf("Wireshark dissected %d lines of PTP/IP frames with zero malformed packets", len(strings.Split(strings.TrimSpace(string(fo)), "\n")))
+	tcpdumpPath, err := exec.LookPath("tcpdump")
+	require.NoError(t, err)
+
+	fixDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(fixDir, "P.JPG"), bytes.Repeat([]byte{0x5a}, 8192), 0o644))
+	camAddr := "127.0.0.77:15740"
+	startFakeCameraProc(t, fakeCamBin, camAddr, fixDir)
+
+	pcapFile := filepath.Join(t.TempDir(), "ptpip.pcap")
+	capCmd := exec.Command(tcpdumpPath, "-i", "lo", "-s", "0", "-c", "40", "-w", pcapFile, "host", "127.0.0.77", "and", "tcp", "port", "15740")
+	stderrPipe, err := capCmd.StderrPipe()
+	require.NoError(t, err)
+	require.NoError(t, capCmd.Start())
+
+	ready := make(chan struct{}, 1)
+	var capMu sync.Mutex
+	var capLines []string
+	go func() {
+		sc := bufio.NewScanner(stderrPipe)
+		for sc.Scan() {
+			line := sc.Text()
+			capMu.Lock()
+			capLines = append(capLines, line)
+			capMu.Unlock()
+			if strings.Contains(line, "listening on") {
+				select {
+				case ready <- struct{}{}:
+				default:
+				}
+			}
+		}
+	}()
+	select {
+	case <-ready:
+	case <-time.After(5 * time.Second):
+		capMu.Lock()
+		_ = capCmd.Process.Kill()
+		t.Fatalf("tcpdump did not report listening: %v", capLines)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	conn, derr := ptpip.Dial(ctx, camAddr, ptpip.WithGUID(canon.DefaultGUID))
+	require.NoError(t, derr, "dial dedicated capture camera: %v", derr)
+	cli := ptp.NewClient(conn)
+	require.NoError(t, canon.OpenSession(ctx, cli, canon.SessionOpts{}))
+	sids, err := cli.GetStorageIDs(ctx)
+	require.NoError(t, err)
+	hs, err := cli.AllObjectHandles(ctx, sids[0])
+	require.NoError(t, err)
+	for _, h := range hs {
+		inf, gerr := cli.GetObjectInfo(ctx, h)
+		if gerr == nil && !inf.IsFolder() {
+			var buf bytes.Buffer
+			_, _ = cli.GetPartialObject(ctx, h, 0, 4096, &buf)
+		}
+	}
+	_ = cli.CloseSession(ctx)
+	_ = conn.Close()
+	cancel()
+
+	waitCh := make(chan error, 1)
+	go func() { waitCh <- capCmd.Wait() }()
+	select {
+	case werr := <-waitCh:
+		require.NoError(t, werr, "tcpdump exited with error")
+	case <-time.After(20 * time.Second):
+		_ = capCmd.Process.Kill()
+		t.Fatalf("tcpdump did not capture 40 packets within 20s; stderr: %v", capLines)
+	}
+
+	mal := exec.Command(tsharkPath, "-r", pcapFile, "-Y", "_ws.malformed", "-T", "fields", "-e", "frame.number")
+	var malOut, malErr bytes.Buffer
+	mal.Stdout = &malOut
+	mal.Stderr = &malErr
+	require.NoError(t, mal.Run(), "tshark failed: %s", malErr.String())
+	require.Empty(t, strings.TrimSpace(malOut.String()), "Wireshark reported malformed PTP/IP frames: %s", malOut.String())
+
+	okFrames := exec.Command(tsharkPath, "-r", pcapFile, "-Y", "ptpip", "-T", "fields", "-e", "frame.number")
+	var okOut, okErr bytes.Buffer
+	okFrames.Stdout = &okOut
+	okFrames.Stderr = &okErr
+	require.NoError(t, okFrames.Run(), "tshark ptpip dissection failed: %s", okErr.String())
+	okText := strings.TrimSpace(okOut.String())
+	lines := 0
+	if okText != "" {
+		lines = len(strings.Split(okText, "\n"))
+	}
+	require.GreaterOrEqual(t, lines, 8, "expected many PTP/IP frames dissected by Wireshark, got %d (tcpdump stderr: %v)", lines, capLines)
+	t.Logf("Wireshark dissected %d PTP/IP frames with zero malformed packets", lines)
 }
