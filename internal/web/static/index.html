@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ptpdrop</title>
+<link rel="stylesheet" href="./static/style.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="topbar">
+    <div class="brand">ptpdrop</div>
+    <div id="overall-pill" class="pill neutral">Loading…</div>
+    <div class="top-right">
+      <span id="storage-free" class="muted"></span>
+      <span id="live-dot" class="live-dot off" title="Live updates"></span>
+    </div>
+  </header>
+
+  <nav class="tabs" role="tablist">
+    <button id="tab-btn-status" class="tab active" type="button">Status</button>
+    <button id="tab-btn-preview" class="tab" type="button">Layout preview</button>
+  </nav>
+
+  <main>
+    <section id="tab-status">
+      <div id="camera-grid" class="grid"></div>
+    </section>
+
+    <section id="tab-preview" hidden>
+      <div class="card preview-card">
+        <div class="preview-controls">
+          <label>Camera
+            <select id="preview-camera"></select>
+          </label>
+          <label>Layout preset
+            <select id="preview-preset">
+              <option value="flat">flat</option>
+              <option value="year">year</option>
+              <option value="month">month</option>
+              <option value="date">date</option>
+              <option value="folder">folder</option>
+              <option value="camera_year">camera_year</option>
+              <option value="custom">custom</option>
+            </select>
+          </label>
+          <label class="grow">Directory template (optional)
+            <input type="text" id="preview-dir" placeholder="(leave blank for root)">
+          </label>
+          <label class="grow">Filename template
+            <input type="text" id="preview-name" placeholder="{{ .Filename }}">
+          </label>
+        </div>
+
+        <div class="chips-row" id="example-chips">
+          <button type="button" class="chip" data-ex="flat">Flat (original names)</button>
+          <button type="button" class="chip" data-ex="year">Year folders</button>
+          <button type="button" class="chip" data-ex="month">Year / Month</button>
+          <button type="button" class="chip" data-ex="date">Date folders</button>
+          <button type="button" class="chip" data-ex="folder">Card folder</button>
+          <button type="button" class="chip" data-ex="stamp">Camera + timestamp name</button>
+          <span class="spacer"></span>
+          <button type="button" class="btn subtle" id="preview-refresh">Scan camera now</button>
+          <button type="button" class="btn primary" id="preview-run">Preview</button>
+        </div>
+
+        <div id="preview-source" class="muted small">Pick a camera or preset to preview.</div>
+        <div id="preview-error" class="banner error" hidden></div>
+        <div id="preview-chips" class="count-chips"></div>
+        <div class="table-wrap">
+          <table class="preview-table">
+            <thead>
+              <tr><th>Camera file</th><th>Capture</th><th>Target path</th><th>Action</th><th>Reason</th></tr>
+            </thead>
+            <tbody id="preview-tbody"></tbody>
+          </table>
+        </div>
+        <div class="muted small foot">Preview only — doesn't write files or change your saved config. Update config.toml to apply.</div>
+      </div>
+    </section>
+  </main>
+</div>
+<script src="./static/app.js"></script>
+</body>
+</html>

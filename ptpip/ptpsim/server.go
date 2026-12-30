@@ -1,0 +1,513 @@
+package ptpsim
+
+import (
+	"encoding/binary"
+	"errors"
+	"io"
+	"net"
+	"time"
+
+	"oddparts.dev/ptpdrop/ptpip/internal/wire"
+	"oddparts.dev/ptpdrop/ptpip/ptp"
+)
+
+type netConn = net.Conn
+
+// connWriter applies optional byte-drip sizing to every socket write.
+type connWriter struct {
+	c   net.Conn
+	sim *Simulator
+}
+
+func (w *connWriter) Write(p []byte) (int, error) {
+	d := int(w.sim.DripBytes.Load())
+	if d <= 0 || len(p) <= d {
+		return w.c.Write(p)
+	}
+	return w.c.Write(p[:d])
+}
+
+var camGUID = [16]byte{0x53, 0x49, 0x4d, 0x43, 0x41, 0x4d, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}
+
+// Start binds and begins serving on addr, returning the bound address (useful with "127.0.0.1:0").
+func (s *Simulator) Start(addr string) (string, error) {
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return "", err
+	}
+	s.startAddr.Store(ln.Addr().String())
+	s.setListener(ln)
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		s.serveLoop(ln)
+	}()
+	return ln.Addr().String(), nil
+}
+
+func (s *Simulator) setListener(ln net.Listener) {
+	s.lnsMu.Lock()
+	s.curLn = ln
+	s.lnsMu.Unlock()
+}
+
+// SetOnline simulates turning camera Wi-Fi off (closes listener and active sockets) and back on.
+func (s *Simulator) SetOnline(online bool) {
+	s.online.Store(online)
+	if !online {
+		s.lnsMu.Lock()
+		if s.curLn != nil {
+			_ = s.curLn.Close()
+			s.curLn = nil
+		}
+		s.lnsMu.Unlock()
+		s.connsMu.Lock()
+		for c := range s.conns {
+			_ = c.Close()
+		}
+		s.connsMu.Unlock()
+	}
+}
+
+// Close permanently stops the simulator.
+func (s *Simulator) Close() error {
+	s.closeOnce.Do(func() {
+		s.online.Store(false)
+		close(s.closed)
+		s.lnsMu.Lock()
+		if s.curLn != nil {
+			_ = s.curLn.Close()
+		}
+		s.lnsMu.Unlock()
+		s.connsMu.Lock()
+		for c := range s.conns {
+			_ = c.Close()
+		}
+		s.connsMu.Unlock()
+		s.wg.Wait()
+	})
+	return nil
+}
+
+func (s *Simulator) serveLoop(ln net.Listener) {
+	cur := ln
+	for {
+		select {
+		case <-s.closed:
+			if cur != nil {
+				_ = cur.Close()
+			}
+			return
+		default:
+		}
+		if !s.online.Load() {
+			if cur != nil {
+				_ = cur.Close()
+				cur = nil
+			}
+			time.Sleep(20 * time.Millisecond)
+			continue
+		}
+		if cur == nil {
+			addr := s.startAddr.Load().(string)
+			nl, err := net.Listen("tcp", addr)
+			if err != nil {
+				time.Sleep(30 * time.Millisecond)
+				continue
+			}
+			cur = nl
+			s.setListener(cur)
+		}
+		conn, err := cur.Accept()
+		if err != nil {
+			_ = cur.Close()
+			cur = nil
+			continue
+		}
+		s.trackConn(conn, true)
+		s.wg.Add(1)
+		go func() {
+			defer s.wg.Done()
+			defer s.trackConn(conn, false)
+			defer func() { _ = conn.Close() }()
+			s.handleConn(conn)
+		}()
+	}
+}
+
+func (s *Simulator) trackConn(c net.Conn, add bool) {
+	s.connsMu.Lock()
+	defer s.connsMu.Unlock()
+	if add {
+		s.conns[c] = true
+	} else {
+		delete(s.conns, c)
+	}
+}
+
+func (s *Simulator) allowed(g [16]byte) bool {
+	if len(s.cfg.AllowedGUIDs) == 0 {
+		return true
+	}
+	for _, ag := range s.cfg.AllowedGUIDs {
+		var arr [16]byte
+		copy(arr[:], ag[:])
+		if arr == g {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Simulator) handleConn(nc net.Conn) {
+	wc := &connWriter{c: nc, sim: s}
+	_ = nc.SetDeadline(time.Now().Add(15 * time.Second))
+	pt, body, err := wire.ReadPacket(nc, 0)
+	if err != nil {
+		return
+	}
+	_ = nc.SetDeadline(time.Time{})
+	switch pt {
+	case wire.PktInitCommandRequest:
+		if s.busy.Load() {
+			_ = wire.WritePacket(wc, wire.PktInitFail, wire.EncodeUint32Body(wire.FailBusy))
+			return
+		}
+		g, _, _, err := wire.DecodeInitCommandRequest(body)
+		if err != nil {
+			return
+		}
+		if !s.allowed(g) {
+			_ = wire.WritePacket(wc, wire.PktInitFail, wire.EncodeUint32Body(wire.FailRejectedInitiator))
+			return
+		}
+		sid := s.sessionSeq.Add(1)
+		if sid == 0 {
+			sid = s.sessionSeq.Add(1)
+		}
+		s.sessionsMu.Lock()
+		s.sessions[sid] = &evSession{id: sid}
+		s.sessionsMu.Unlock()
+		defer func() {
+			s.sessionsMu.Lock()
+			delete(s.sessions, sid)
+			s.sessionsMu.Unlock()
+		}()
+		ack, err := wire.EncodeInitCommandAck(sid, camGUID, s.cfg.Model, wire.ProtocolVersion1_0)
+		if err != nil {
+			return
+		}
+		if err := wire.WritePacket(wc, wire.PktInitCommandAck, ack); err != nil {
+			return
+		}
+		_ = s.commandLoop(nc, wc, sid)
+	case wire.PktInitEventRequest:
+		connNum, err := wire.DecodeUint32Body(body)
+		if err != nil {
+			return
+		}
+		s.sessionsMu.Lock()
+		sess := s.sessions[connNum]
+		if sess != nil {
+			sess.mu.Lock()
+			sess.ev = nc
+			sess.mu.Unlock()
+		}
+		s.sessionsMu.Unlock()
+		if sess == nil {
+			_ = wire.WritePacket(wc, wire.PktInitFail, wire.EncodeUint32Body(wire.FailUnspecified))
+			return
+		}
+		defer func() {
+			sess.mu.Lock()
+			if sess.ev == nc {
+				sess.ev = nil
+			}
+			sess.mu.Unlock()
+		}()
+		if err := wire.WritePacket(wc, wire.PktInitEventAck, nil); err != nil {
+			return
+		}
+		s.eventLoop(nc, wc)
+	}
+}
+
+func (s *Simulator) eventLoop(nc net.Conn, wc io.Writer) {
+	for {
+		pt, _, err := wire.ReadPacket(nc, 0)
+		if err != nil {
+			return
+		}
+		if pt == wire.PktProbeRequest {
+			if err := wire.WritePacket(wc, wire.PktProbeResponse, nil); err != nil {
+				return
+			}
+		}
+	}
+}
+
+func (s *Simulator) broadcastEvent(code uint16, param uint32) {
+	s.sessionsMu.Lock()
+	list := make([]*evSession, 0, len(s.sessions))
+	for _, sess := range s.sessions {
+		list = append(list, sess)
+	}
+	s.sessionsMu.Unlock()
+	for _, sess := range list {
+		sess.mu.Lock()
+		if sess.ev != nil {
+			evData := wire.EncodeEvent(code, 0xFFFFFFFF, []uint32{param})
+			_ = wire.WritePacket(sess.ev, wire.PktEvent, evData)
+		}
+		sess.mu.Unlock()
+	}
+}
+
+func respond(w io.Writer, txID uint32, code uint16, rparams []uint32, data []byte) error {
+	if data != nil {
+		if err := sendDataFrames(w, txID, data, 64*1024); err != nil {
+			return err
+		}
+	}
+	return wire.WritePacket(w, wire.PktOperationResponse, wire.EncodeOpResponse(code, txID, rparams))
+}
+
+func sendDataFrames(w io.Writer, txID uint32, data []byte, piece int) error {
+	if err := wire.WritePacket(w, wire.PktStartData, wire.EncodeStartData(txID, uint64(len(data)))); err != nil {
+		return err
+	}
+	if len(data) == 0 {
+		return wire.WritePacket(w, wire.PktEndData, wire.EncodeDataPacket(txID, nil))
+	}
+	off := 0
+	for off < len(data) {
+		end := min(off+piece, len(data))
+		pktType := wire.PktData
+		if end == len(data) {
+			pktType = wire.PktEndData
+		}
+		if err := wire.WritePacket(w, pktType, wire.EncodeDataPacket(txID, data[off:end])); err != nil {
+			return err
+		}
+		off = end
+	}
+	return nil
+}
+
+func packU32List(ids []uint32) []byte {
+	out := make([]byte, 4+4*len(ids))
+	binary.LittleEndian.PutUint32(out[0:4], uint32(len(ids)))
+	for i, id := range ids {
+		binary.LittleEndian.PutUint32(out[4+i*4:8+i*4], id)
+	}
+	return out
+}
+
+func (s *Simulator) commandLoop(conn net.Conn, wc io.Writer, sid uint32) error {
+	sessionOpen := false
+	for {
+		pt, body, err := wire.ReadPacket(conn, 0)
+		if err != nil {
+			return err
+		}
+		if pt == wire.PktProbeRequest {
+			_ = wire.WritePacket(wc, wire.PktProbeResponse, nil)
+			continue
+		}
+		if pt != wire.PktOperationRequest {
+			return errors.New("unexpected non-operation packet on command channel")
+		}
+		phase, op, txID, params, err := wire.DecodeOpRequest(body)
+		if err != nil {
+			return err
+		}
+		if phase == wire.PhaseDataOut {
+			// Drain StartData and Data/EndData frames before handling operation.
+			for {
+				dpt, _, rerr := wire.ReadPacket(conn, 0)
+				if rerr != nil {
+					return rerr
+				}
+				if dpt == wire.PktEndData {
+					break
+				}
+			}
+		}
+
+		if s.OnOp != nil {
+			code, drop := s.OnOp(op, params)
+			if drop {
+				return errors.New("dropped by OnOp hook")
+			}
+			if code != 0 {
+				if err := wire.WritePacket(wc, wire.PktOperationResponse, wire.EncodeOpResponse(code, txID, nil)); err != nil {
+					return err
+				}
+				continue
+			}
+		}
+
+		switch op {
+		case ptp.OpGetDeviceInfo:
+			if err := respond(wc, txID, ptp.RespOK, nil, ptp.MarshalDeviceInfo(s.deviceInfo())); err != nil {
+				return err
+			}
+		case ptp.OpOpenSession:
+			sessionOpen = true
+			if err := respond(wc, txID, ptp.RespOK, nil, nil); err != nil {
+				return err
+			}
+		case ptp.OpCloseSession:
+			sessionOpen = false
+			if err := respond(wc, txID, ptp.RespOK, nil, nil); err != nil {
+				return err
+			}
+		default:
+			if !sessionOpen {
+				if err := wire.WritePacket(wc, wire.PktOperationResponse, wire.EncodeOpResponse(ptp.RespSessionNotOpen, txID, nil)); err != nil {
+					return err
+				}
+				continue
+			}
+			if err := s.handleObjectOp(conn, wc, op, txID, params); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+func (s *Simulator) handleObjectOp(conn net.Conn, wc io.Writer, op uint16, txID uint32, params []uint32) error {
+	paramAt := func(i int) uint32 {
+		if i < len(params) {
+			return params[i]
+		}
+		return 0
+	}
+	switch op {
+	case ptp.OpGetStorageInfo:
+		return respond(wc, txID, ptp.RespOK, nil, ptp.MarshalStorageInfo(&ptp.StorageInfo{
+			StorageType: 3, FileSystemType: 2, AccessCapability: 0,
+			MaxCapacityBytes: 64 << 30, FreeSpaceBytes: 32 << 30, FreeSpaceInImages: 10000,
+		}))
+	case ptp.OpGetNumObjects:
+		s.mu.RLock()
+		cnt := 0
+		for _, n := range s.nodes {
+			if !n.folder {
+				cnt++
+			}
+		}
+		s.mu.RUnlock()
+		return respond(wc, txID, ptp.RespOK, []uint32{uint32(cnt)}, nil)
+	case ptp.OpGetStorageIDs:
+		if !s.cardPresent.Load() {
+			return wire.WritePacket(wc, wire.PktOperationResponse, wire.EncodeOpResponse(ptp.RespStoreNotAvailable, txID, nil))
+		}
+		return respond(wc, txID, ptp.RespOK, nil, packU32List([]uint32{0x00010001}))
+	case ptp.OpGetObjectHandles:
+		s.mu.RLock()
+		ids := s.handlesLocked(paramAt(0), paramAt(1), paramAt(2))
+		s.mu.RUnlock()
+		return respond(wc, txID, ptp.RespOK, nil, packU32List(ids))
+	case ptp.OpGetObjectInfo:
+		h := paramAt(0)
+		s.mu.RLock()
+		n, ok := s.byHandle[h]
+		var infoData []byte
+		if ok {
+			infoData = ptp.MarshalObjectInfo(s.objectInfoLocked(n))
+		}
+		s.mu.RUnlock()
+		if !ok {
+			return wire.WritePacket(wc, wire.PktOperationResponse, wire.EncodeOpResponse(ptp.RespInvalidObjectHandle, txID, nil))
+		}
+		return respond(wc, txID, ptp.RespOK, nil, infoData)
+	case ptp.OpGetTransferList:
+		if !s.cfg.TransferListSupport {
+			return wire.WritePacket(wc, wire.PktOperationResponse, wire.EncodeOpResponse(ptp.RespOperationNotSupported, txID, nil))
+		}
+		s.mu.RLock()
+		ids := []uint32{}
+		for h := range s.transferSet {
+			if _, ok := s.byHandle[h]; ok {
+				ids = append(ids, h)
+			}
+		}
+		s.mu.RUnlock()
+		return respond(wc, txID, ptp.RespOK, nil, packU32List(ids))
+	case ptp.OpGetPartialObject, ptp.OpGetObject:
+		h := paramAt(0)
+		s.mu.RLock()
+		n, ok := s.byHandle[h]
+		var data []byte
+		if ok && !n.folder {
+			var berr error
+			data, berr = s.fileBytes(n)
+			if berr != nil {
+				ok = false
+			}
+		}
+		s.mu.RUnlock()
+		if !ok {
+			return wire.WritePacket(wc, wire.PktOperationResponse, wire.EncodeOpResponse(ptp.RespInvalidObjectHandle, txID, nil))
+		}
+		payload := data
+		if op == ptp.OpGetPartialObject {
+			off := uint64(paramAt(1))
+			want := uint64(paramAt(2))
+			if off >= uint64(len(data)) {
+				payload = []byte{}
+			} else {
+				end := min(off+want, uint64(len(data)))
+				payload = data[off:end]
+			}
+			if s.dropNextBytes.Load() >= 0 {
+				target := s.dropOffset.Load()
+				if target != 0xFFFFFFFF && target != paramAt(1) {
+					return respond(wc, txID, ptp.RespOK, nil, payload)
+				}
+				s.dropOffset.Store(0xFFFFFFFF)
+			}
+		}
+		return s.sendTransfer(conn, wc, txID, payload)
+	case 0x9114, 0x9115:
+		return respond(wc, txID, ptp.RespOK, nil, nil)
+	default:
+		return wire.WritePacket(wc, wire.PktOperationResponse, wire.EncodeOpResponse(ptp.RespOperationNotSupported, txID, nil))
+	}
+}
+
+func (s *Simulator) sendTransfer(conn net.Conn, wc io.Writer, txID uint32, data []byte) error {
+	dropAfter := s.dropNextBytes.Swap(-1)
+	if dropAfter >= 0 {
+		if err := wire.WritePacket(wc, wire.PktStartData, wire.EncodeStartData(txID, uint64(len(data)))); err != nil {
+			return err
+		}
+		const piece = 64 * 1024
+		sent := int64(0)
+		for sent < dropAfter && int(sent) < len(data) {
+			end := sent + int64(piece)
+			rem := dropAfter - sent
+			if end-sent > rem {
+				end = sent + rem
+			}
+			if end > int64(len(data)) {
+				end = int64(len(data))
+			}
+			if err := wire.WritePacket(wc, wire.PktData, wire.EncodeDataPacket(txID, data[sent:end])); err != nil {
+				return err
+			}
+			sent = end
+		}
+		_ = conn.Close()
+		return errors.New("dropped mid-transfer")
+	}
+	if s.dropBeforeResp.Swap(false) {
+		if err := sendDataFrames(wc, txID, data, 64*1024); err != nil {
+			return err
+		}
+		_ = conn.Close()
+		return errors.New("dropped before operation response")
+	}
+	return respond(wc, txID, ptp.RespOK, nil, data)
+}

@@ -1,0 +1,33 @@
+# ptpdrop example configuration (paths shown match deploy/ptpdrop.container Quadlet bind mounts).
+# Timezone comes from standard TZ env (Quadlet sets TZ=UTC).
+
+state_dir = "/state"
+
+[web]
+# Quadlet uses Network=host so an external web app / reverse proxy on server reaches this directly.
+listen = "127.0.0.1:8787"
+base_path = ""                  # optional subpath prefix (e.g. "/ptpdrop") if proxied under a subpath
+
+[notify]
+ntfy_url = ""                   # ntfy topic URL for batch notifications (enabled for all cameras once set)
+quiet_period = "15s"
+# Optional Bearer token via PTPDROP_NTFY_TOKEN in EnvironmentFile= (never put tokens in this file).
+
+[[cameras]]
+name = "6d2"
+ip = "192.0.2.93"
+dir = "/photos/6d2"             # bound to host /srv/photos/eos
+extensions = [".CR2", ".JPG", ".MP4"]
+mode = "all"                    # all | protected | camera_list | manual
+layout = "flat"                 # flat | year | month | date | folder | camera_year (or set custom templates below)
+# dir_template = ""             # optional custom relative dir template overriding layout
+# filename_template = "{{ .Filename }}"
+# guid = "00112233-4455-6677-8899-000000000000" # defaults to airnef GUID; override for fresh pairing if needed
+
+[[cameras]]
+name = "g9x"
+ip = "192.0.2.20"               # replace with G9 X reserved IP on bring-up
+dir = "/photos/g9x"             # bound to host /srv/photos/powershot
+extensions = [".JPG", ".MP4"]
+mode = "all"
+layout = "flat"

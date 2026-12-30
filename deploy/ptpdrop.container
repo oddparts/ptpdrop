@@ -1,0 +1,28 @@
+[Unit]
+Description=ptpdrop Canon Wi-Fi photo upload service
+After=network-online.target
+Wants=network-online.target
+RequiresMountsFor=/srv/photos
+
+[Container]
+Image=localhost/ptpdrop:latest
+ContainerName=ptpdrop
+Exec=/usr/local/bin/ptpdrop run --config /etc/ptpdrop/config.toml
+Network=host
+Volume=/etc/ptpdrop/config.toml:/etc/ptpdrop/config.toml:ro
+Volume=/var/lib/ptpdrop/state:/state:rw
+Volume=/srv/photos/eos:/photos/6d2:rw
+Volume=/srv/photos/powershot:/photos/g9x:rw
+Environment=TZ=UTC
+EnvironmentFile=/etc/ptpdrop/env
+HealthCmd=/usr/local/bin/ptpdrop healthcheck --url http://127.0.0.1:8787/healthz
+HealthInterval=30s
+HealthTimeout=5s
+HealthRetries=3
+
+[Service]
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

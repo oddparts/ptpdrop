@@ -1,0 +1,403 @@
+// Package ptp implements ISO 15740 Picture Transfer Protocol datasets and operations.
+package ptp
+
+import (
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+	"unicode/utf16"
+)
+
+const (
+	OpGetDeviceInfo    uint16 = 0x1001
+	OpOpenSession      uint16 = 0x1002
+	OpCloseSession     uint16 = 0x1003
+	OpGetStorageIDs    uint16 = 0x1004
+	OpGetStorageInfo   uint16 = 0x1005
+	OpGetNumObjects    uint16 = 0x1006
+	OpGetObjectHandles uint16 = 0x1007
+	OpGetObjectInfo    uint16 = 0x1008
+	OpGetObject        uint16 = 0x1009
+	OpGetPartialObject uint16 = 0x101B
+	OpGetTransferList  uint16 = 0x9408
+)
+
+const (
+	RespOK                    uint16 = 0x2001
+	RespGeneralError          uint16 = 0x2002
+	RespSessionNotOpen        uint16 = 0x2003
+	RespInvalidTransactionID  uint16 = 0x2004
+	RespOperationNotSupported uint16 = 0x2005
+	RespInvalidObjectHandle   uint16 = 0x2009
+	RespStoreNotAvailable     uint16 = 0x2013
+	RespDeviceBusy            uint16 = 0x2019
+	RespSessionAlreadyOpen    uint16 = 0x201E
+)
+
+const (
+	FormatAssociation  uint16 = 0x3001
+	AssocGenericFolder uint16 = 1
+)
+
+// ErrMalformedDataset reports a truncated or structurally invalid PTP dataset.
+var ErrMalformedDataset = errors.New("malformed PTP dataset")
+
+// ErrInvalidCaptureDate reports an ObjectInfo capture timestamp that cannot be parsed.
+var ErrInvalidCaptureDate = errors.New("invalid capture date")
+
+// DeviceInfo describes the responder returned by GetDeviceInfo.
+type DeviceInfo struct {
+	StandardVersion           uint16
+	VendorExtensionID         uint32
+	VendorExtensionVersion    uint16
+	VendorExtensionDesc       string
+	OperationsSupported       []uint16
+	EventsSupported           []uint16
+	DevicePropertiesSupported []uint16
+	CaptureFormatsSupported   []uint16
+	ImageFormatsSupported     []uint16
+	Manufacturer              string
+	Model                     string
+	DeviceVersion             string
+	SerialNumber              string
+}
+
+// ObjectInfo describes one handle on the camera returned by GetObjectInfo.
+type ObjectInfo struct {
+	StorageID           uint32
+	Format              uint16
+	ProtectionStatus    uint16
+	Size                uint64
+	Parent              uint32
+	AssociationType     uint16
+	SequenceNumber      uint32
+	Filename            string
+	CaptureDateRaw      string
+	ModificationDateRaw string
+}
+
+// IsFolder reports whether the object is a directory association.
+func (o *ObjectInfo) IsFolder() bool {
+	return o.Format == FormatAssociation || o.AssociationType == AssocGenericFolder
+}
+
+// IsProtected reports whether the object has protection set on the camera.
+func (o *ObjectInfo) IsProtected() bool {
+	return o.ProtectionStatus != 0
+}
+
+// CaptureTime parses ObjectInfo's capture date string in loc (time.Local if nil).
+func (o *ObjectInfo) CaptureTime(loc *time.Location) (time.Time, error) {
+	if loc == nil {
+		loc = time.Local
+	}
+	s := o.CaptureDateRaw
+	if len(s) >= 15 {
+		s = s[:15]
+	}
+	if s == "" || strings.HasPrefix(s, "19800000") {
+		return time.Time{}, fmt.Errorf("%w: %q", ErrInvalidCaptureDate, o.CaptureDateRaw)
+	}
+	t, err := time.ParseInLocation("20060102T150405", s, loc)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("%w: %q: %w", ErrInvalidCaptureDate, s, err)
+	}
+	return t, nil
+}
+
+func encodeCountedUTF16(s string) []byte {
+	u := utf16.Encode([]rune(s))
+	if len(u) > 253 {
+		u = u[:253]
+	}
+	out := make([]byte, 1+(len(u)+1)*2)
+	out[0] = byte(len(u) + 1)
+	for i, v := range u {
+		binary.LittleEndian.PutUint16(out[1+i*2:3+i*2], v)
+	}
+	return out
+}
+
+func decodeCountedUTF16(b []byte) (string, int, error) {
+	if len(b) < 1 {
+		return "", 0, fmt.Errorf("%w: missing string count byte", ErrMalformedDataset)
+	}
+	n := int(b[0])
+	if n == 0 {
+		return "", 1, nil
+	}
+	need := 1 + 2*n
+	if len(b) < need {
+		return "", 0, fmt.Errorf("%w: string count %d needs %d bytes, have %d", ErrMalformedDataset, n, need, len(b))
+	}
+	u := make([]uint16, n)
+	for i := range u {
+		u[i] = binary.LittleEndian.Uint16(b[1+i*2 : 3+i*2])
+	}
+	return strings.TrimRight(string(utf16.Decode(u)), "\x00"), need, nil
+}
+
+func encodeU16List(list []uint16) []byte {
+	out := make([]byte, 4+2*len(list))
+	binary.LittleEndian.PutUint32(out[0:4], uint32(len(list)))
+	for i, v := range list {
+		binary.LittleEndian.PutUint16(out[4+i*2:6+i*2], v)
+	}
+	return out
+}
+
+func decodeU16List(b []byte) ([]uint16, int, error) {
+	if len(b) < 4 {
+		return nil, 0, fmt.Errorf("%w: truncated uint16 list header", ErrMalformedDataset)
+	}
+	n := uint64(binary.LittleEndian.Uint32(b[0:4]))
+	if 4+2*n > uint64(len(b)) {
+		return nil, 0, fmt.Errorf("%w: uint16 list count %d exceeds buffer", ErrMalformedDataset, n)
+	}
+	out := make([]uint16, int(n))
+	for i := range out {
+		out[i] = binary.LittleEndian.Uint16(b[4+i*2 : 6+i*2])
+	}
+	return out, int(4 + 2*n), nil
+}
+
+func encodeU32List(list []uint32) []byte {
+	out := make([]byte, 4+4*len(list))
+	binary.LittleEndian.PutUint32(out[0:4], uint32(len(list)))
+	for i, v := range list {
+		binary.LittleEndian.PutUint32(out[4+i*4:8+i*4], v)
+	}
+	return out
+}
+
+func decodeU32List(b []byte) ([]uint32, int, error) {
+	if len(b) < 4 {
+		return nil, 0, fmt.Errorf("%w: truncated uint32 list header", ErrMalformedDataset)
+	}
+	n := uint64(binary.LittleEndian.Uint32(b[0:4]))
+	if 4+4*n > uint64(len(b)) {
+		return nil, 0, fmt.Errorf("%w: uint32 list count %d exceeds buffer", ErrMalformedDataset, n)
+	}
+	out := make([]uint32, int(n))
+	for i := range out {
+		out[i] = binary.LittleEndian.Uint32(b[4+i*4 : 8+i*4])
+	}
+	return out, int(4 + 4*n), nil
+}
+
+// ParseStorageIDs decodes GetStorageIDs response data.
+func ParseStorageIDs(b []byte) ([]uint32, error) {
+	ids, used, err := decodeU32List(b)
+	if err != nil {
+		return nil, err
+	}
+	if used != len(b) {
+		return nil, fmt.Errorf("%w: trailing bytes after storage IDs", ErrMalformedDataset)
+	}
+	return ids, nil
+}
+
+// MarshalStorageIDs encodes a GetStorageIDs response payload.
+func MarshalStorageIDs(ids []uint32) []byte {
+	return encodeU32List(ids)
+}
+
+// ParseDeviceInfo decodes a GetDeviceInfo dataset.
+func ParseDeviceInfo(b []byte) (*DeviceInfo, error) {
+	if len(b) < 10 {
+		return nil, fmt.Errorf("%w: DeviceInfo shorter than 10 bytes", ErrMalformedDataset)
+	}
+	d := &DeviceInfo{
+		StandardVersion:        binary.LittleEndian.Uint16(b[0:2]),
+		VendorExtensionID:      binary.LittleEndian.Uint32(b[2:6]),
+		VendorExtensionVersion: binary.LittleEndian.Uint16(b[6:8]),
+	}
+	off := 8
+	readStr := func(dst *string) error {
+		s, used, err := decodeCountedUTF16(b[off:])
+		if err != nil {
+			return err
+		}
+		*dst = s
+		off += used
+		return nil
+	}
+	readList := func(dst *[]uint16) error {
+		l, used, err := decodeU16List(b[off:])
+		if err != nil {
+			return err
+		}
+		*dst = l
+		off += used
+		return nil
+	}
+	if err := readStr(&d.VendorExtensionDesc); err != nil {
+		return nil, err
+	}
+	if off+2 > len(b) {
+		return nil, fmt.Errorf("%w: missing FunctionalMode", ErrMalformedDataset)
+	}
+	off += 2 // FunctionalMode.
+	lists := []*[]uint16{&d.OperationsSupported, &d.EventsSupported, &d.DevicePropertiesSupported, &d.CaptureFormatsSupported, &d.ImageFormatsSupported}
+	for _, lp := range lists {
+		if err := readList(lp); err != nil {
+			return nil, err
+		}
+	}
+	if err := readStr(&d.Manufacturer); err != nil {
+		return nil, err
+	}
+	if err := readStr(&d.Model); err != nil {
+		return nil, err
+	}
+	if err := readStr(&d.DeviceVersion); err != nil {
+		return nil, err
+	}
+	if err := readStr(&d.SerialNumber); err != nil {
+		return nil, err
+	}
+	if off != len(b) {
+		return nil, fmt.Errorf("%w: %d trailing bytes after DeviceInfo strings", ErrMalformedDataset, len(b)-off)
+	}
+	serial := strings.TrimLeft(d.SerialNumber, " 0")
+	if serial == "" && d.SerialNumber != "" {
+		serial = "0"
+	}
+	d.SerialNumber = serial
+	return d, nil
+}
+
+// MarshalDeviceInfo encodes a DeviceInfo dataset (FunctionalMode set to 0).
+// MarshalDeviceInfo encodes a DeviceInfo dataset (FunctionalMode set to 0).
+func MarshalDeviceInfo(d *DeviceInfo) []byte {
+	out := make([]byte, 0, 128)
+	out = binary.LittleEndian.AppendUint16(out, d.StandardVersion)
+	out = binary.LittleEndian.AppendUint32(out, d.VendorExtensionID)
+	out = binary.LittleEndian.AppendUint16(out, d.VendorExtensionVersion)
+	out = append(out, encodeCountedUTF16(d.VendorExtensionDesc)...)
+	out = append(out, 0, 0) // FunctionalMode.
+	out = append(out, encodeU16List(d.OperationsSupported)...)
+	out = append(out, encodeU16List(d.EventsSupported)...)
+	out = append(out, encodeU16List(d.DevicePropertiesSupported)...)
+	out = append(out, encodeU16List(d.CaptureFormatsSupported)...)
+	out = append(out, encodeU16List(d.ImageFormatsSupported)...)
+	out = append(out, encodeCountedUTF16(d.Manufacturer)...)
+	out = append(out, encodeCountedUTF16(d.Model)...)
+	out = append(out, encodeCountedUTF16(d.DeviceVersion)...)
+	out = append(out, encodeCountedUTF16(d.SerialNumber)...)
+	return out
+}
+
+// ParseObjectInfo decodes an ObjectInfo dataset.
+func ParseObjectInfo(b []byte) (*ObjectInfo, error) {
+	if len(b) < 53 {
+		return nil, fmt.Errorf("%w: ObjectInfo shorter than minimum (%d bytes)", ErrMalformedDataset, len(b))
+	}
+	o := &ObjectInfo{
+		StorageID:        binary.LittleEndian.Uint32(b[0:4]),
+		Format:           binary.LittleEndian.Uint16(b[4:6]),
+		ProtectionStatus: binary.LittleEndian.Uint16(b[6:8]),
+		Size:             uint64(binary.LittleEndian.Uint32(b[8:12])),
+		Parent:           binary.LittleEndian.Uint32(b[38:42]),
+		AssociationType:  binary.LittleEndian.Uint16(b[42:44]),
+		SequenceNumber:   binary.LittleEndian.Uint32(b[48:52]),
+	}
+	off := 52
+	for _, dst := range []*string{&o.Filename, &o.CaptureDateRaw, &o.ModificationDateRaw} {
+		s, used, err := decodeCountedUTF16(b[off:])
+		if err != nil {
+			return nil, err
+		}
+		*dst = s
+		off += used
+	}
+	if off != len(b) {
+		return nil, fmt.Errorf("%w: %d trailing bytes after ObjectInfo strings", ErrMalformedDataset, len(b)-off)
+	}
+	return o, nil
+}
+
+// MarshalObjectInfo encodes an ObjectInfo dataset.
+// MarshalObjectInfo encodes an ObjectInfo dataset.
+func MarshalObjectInfo(o *ObjectInfo) []byte {
+	out := make([]byte, 0, 128)
+	out = binary.LittleEndian.AppendUint32(out, o.StorageID)
+	out = binary.LittleEndian.AppendUint16(out, o.Format)
+	out = binary.LittleEndian.AppendUint16(out, o.ProtectionStatus)
+	out = binary.LittleEndian.AppendUint32(out, uint32(o.Size))
+	out = binary.LittleEndian.AppendUint16(out, 0) // ThumbFormat.
+	out = binary.LittleEndian.AppendUint32(out, 0) // ThumbCompressedSize.
+	out = binary.LittleEndian.AppendUint32(out, 0) // ThumbPixWidth.
+	out = binary.LittleEndian.AppendUint32(out, 0) // ThumbPixHeight.
+	out = binary.LittleEndian.AppendUint32(out, 0) // ImagePixWidth.
+	out = binary.LittleEndian.AppendUint32(out, 0) // ImagePixHeight.
+	out = binary.LittleEndian.AppendUint32(out, 0) // ImageBitDepth.
+	out = binary.LittleEndian.AppendUint32(out, o.Parent)
+	out = binary.LittleEndian.AppendUint16(out, o.AssociationType)
+	out = binary.LittleEndian.AppendUint32(out, 0) // AssociationDesc.
+	out = binary.LittleEndian.AppendUint32(out, o.SequenceNumber)
+	out = append(out, encodeCountedUTF16(o.Filename)...)
+	out = append(out, encodeCountedUTF16(o.CaptureDateRaw)...)
+	out = append(out, encodeCountedUTF16(o.ModificationDateRaw)...)
+	return out
+}
+
+// StorageInfo describes a storage card's capacities (ISO 15740 StorageInfo dataset).
+type StorageInfo struct {
+	StorageType        uint16
+	FileSystemType     uint16
+	AccessCapability   uint16
+	MaxCapacityBytes   uint64
+	FreeSpaceBytes     uint64
+	FreeSpaceInImages  uint32
+	StorageDescription string
+	VolumeLabel        string
+}
+
+// MarshalStorageInfo encodes a StorageInfo dataset.
+func MarshalStorageInfo(si *StorageInfo) []byte {
+	out := make([]byte, 0, 64)
+	out = binary.LittleEndian.AppendUint16(out, si.StorageType)
+	out = binary.LittleEndian.AppendUint16(out, si.FileSystemType)
+	out = binary.LittleEndian.AppendUint16(out, si.AccessCapability)
+	out = binary.LittleEndian.AppendUint64(out, si.MaxCapacityBytes)
+	out = binary.LittleEndian.AppendUint64(out, si.FreeSpaceBytes)
+	out = binary.LittleEndian.AppendUint32(out, si.FreeSpaceInImages)
+	out = append(out, encodeCountedUTF16(si.StorageDescription)...)
+	out = append(out, encodeCountedUTF16(si.VolumeLabel)...)
+	return out
+}
+
+// ParseStorageInfo decodes a StorageInfo dataset.
+func ParseStorageInfo(b []byte) (*StorageInfo, error) {
+	if len(b) < 26 {
+		return nil, fmt.Errorf("%w: StorageInfo shorter than 26 bytes", ErrMalformedDataset)
+	}
+	si := &StorageInfo{
+		StorageType:       binary.LittleEndian.Uint16(b[0:2]),
+		FileSystemType:    binary.LittleEndian.Uint16(b[2:4]),
+		AccessCapability:  binary.LittleEndian.Uint16(b[4:6]),
+		MaxCapacityBytes:  binary.LittleEndian.Uint64(b[6:14]),
+		FreeSpaceBytes:    binary.LittleEndian.Uint64(b[14:22]),
+		FreeSpaceInImages: binary.LittleEndian.Uint32(b[22:26]),
+	}
+	off := 26
+	s1, u1, err := decodeCountedUTF16(b[off:])
+	if err != nil {
+		return nil, err
+	}
+	si.StorageDescription = s1
+	off += u1
+	s2, u2, err := decodeCountedUTF16(b[off:])
+	if err != nil {
+		return nil, err
+	}
+	si.VolumeLabel = s2
+	off += u2
+	if off != len(b) {
+		return nil, fmt.Errorf("%w: trailing bytes in StorageInfo", ErrMalformedDataset)
+	}
+	return si, nil
+}
