@@ -19,6 +19,12 @@ type Transporter interface {
 	Exec(ctx context.Context, op uint16, params []uint32, dataOut []byte, dst io.Writer) ([]uint32, error)
 }
 
+// TransactionTracker is optionally implemented by Transporter implementations that
+// expose the transaction ID used for the most recent Exec call.
+type TransactionTracker interface {
+	LastTransactionID() uint32
+}
+
 type clientConfig struct {
 	infoRetries int
 	infoDelay   time.Duration
@@ -266,6 +272,40 @@ func (c *Client) SendObject(ctx context.Context, data []byte) error {
 	return err
 }
 
+// GetThumb streams the thumbnail of handle to dst, returning bytes written (PIMA 15740:2000 Clause 10.4.10).
+func (c *Client) GetThumb(ctx context.Context, handle uint32, dst io.Writer) (int64, error) {
+	cw := &countWriter{w: dst}
+	_, err := c.t.Exec(ctx, OpGetThumb, []uint32{handle}, nil, cw)
+	return cw.n, err
+}
+
+// InitiateCapture triggers capture of one or more objects (PIMA 15740:2000 Clause 10.4.14).
+// storageID 0 lets the responder choose the store; format 0 selects the default capture format.
+func (c *Client) InitiateCapture(ctx context.Context, storageID, format uint32) error {
+	_, err := c.t.Exec(ctx, OpInitiateCapture, []uint32{storageID, format}, nil, io.Discard)
+	return err
+}
+
+// ResetDevice resets device state to defaults and closes all open sessions on the device (PIMA 15740:2000 Clause 10.4.16).
+func (c *Client) ResetDevice(ctx context.Context) error {
+	_, err := c.t.Exec(ctx, OpResetDevice, nil, nil, io.Discard)
+	return err
+}
+
+// SelfTest runs a device-dependent self-test of type selfTestType (PIMA 15740:2000 Clause 10.4.17, Table 19).
+// Use SelfTestDefault (0x0000) for the default device-specific self-test.
+func (c *Client) SelfTest(ctx context.Context, selfTestType uint32) error {
+	_, err := c.t.Exec(ctx, OpSelfTest, []uint32{selfTestType}, nil, io.Discard)
+	return err
+}
+
+// PowerDown powers off the camera and closes all open sessions (PIMA 15740:2000 Clause 10.4.19).
+// Warning: calling this on a live camera switches the device off.
+func (c *Client) PowerDown(ctx context.Context) error {
+	_, err := c.t.Exec(ctx, OpPowerDown, nil, nil, io.Discard)
+	return err
+}
+
 // SetObjectProtection sets the write-protection status of handle (PIMA 15740:2000 Clause 10.4.18,
 // ProtectionStatus values in Table 9: ProtectionNone or ProtectionReadOnly).
 func (c *Client) SetObjectProtection(ctx context.Context, handle uint32, protection uint16) error {
@@ -280,11 +320,54 @@ func (c *Client) FormatStore(ctx context.Context, storageID uint32, filesystemFo
 	return err
 }
 
+// ResetDevicePropValue resets propCode to its factory default value (PIMA 15740:2000 Clause 10.4.23).
+// Pass ResetAllDeviceProps (0xFFFFFFFF) to reset all device properties.
+func (c *Client) ResetDevicePropValue(ctx context.Context, propCode uint32) error {
+	_, err := c.t.Exec(ctx, OpResetDevicePropValue, []uint32{propCode}, nil, io.Discard)
+	return err
+}
+
 // TerminateOpenCapture stops an open-ended capture started by InitiateOpenCapture (PIMA 15740:2000
 // Clause 10.4.24); transactionID is the TransactionID of that InitiateOpenCapture operation.
 func (c *Client) TerminateOpenCapture(ctx context.Context, transactionID uint32) error {
 	_, err := c.t.Exec(ctx, OpTerminateOpenCapture, []uint32{transactionID}, nil, io.Discard)
 	return err
+}
+
+// MoveObject moves handle to storageID under parentHandle without changing its ObjectHandle
+// (PIMA 15740:2000 Clause 10.4.25). Pass parentHandle 0 for the root of the store.
+func (c *Client) MoveObject(ctx context.Context, handle, storageID, parentHandle uint32) error {
+	_, err := c.t.Exec(ctx, OpMoveObject, []uint32{handle, storageID, parentHandle}, nil, io.Discard)
+	return err
+}
+
+// CopyObject copies handle into storageID under parentHandle and returns the new ObjectHandle
+// (PIMA 15740:2000 Clause 10.4.26). Pass parentHandle 0 for the root of the store.
+func (c *Client) CopyObject(ctx context.Context, handle, storageID, parentHandle uint32) (uint32, error) {
+	rparams, err := c.t.Exec(ctx, OpCopyObject, []uint32{handle, storageID, parentHandle}, nil, io.Discard)
+	if err != nil {
+		return 0, err
+	}
+	if len(rparams) < 1 {
+		return 0, fmt.Errorf("%w: CopyObject response missing parameter", ErrMalformedDataset)
+	}
+	return rparams[0], nil
+}
+
+// InitiateOpenCapture starts an open-ended capture (PIMA 15740:2000 Clause 10.4.28).
+// storageID 0 lets the responder choose the store; format 0 selects the default capture format.
+// It returns the wire transaction ID of the InitiateOpenCapture transaction for TerminateOpenCapture,
+// and requires c's Transporter to implement TransactionTracker.
+func (c *Client) InitiateOpenCapture(ctx context.Context, storageID, format uint32) (uint32, error) {
+	_, err := c.t.Exec(ctx, OpInitiateOpenCapture, []uint32{storageID, format}, nil, io.Discard)
+	if err != nil {
+		return 0, err
+	}
+	tr, ok := c.t.(TransactionTracker)
+	if !ok {
+		return 0, fmt.Errorf("ptp: InitiateOpenCapture requires transport implementing TransactionTracker to know transaction ID")
+	}
+	return tr.LastTransactionID(), nil
 }
 
 // GetDevicePropDesc returns the raw DevicePropDesc dataset bytes for propCode

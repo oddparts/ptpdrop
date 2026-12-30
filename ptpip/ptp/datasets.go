@@ -88,6 +88,25 @@ const (
 	OpTerminateOpenCapture uint16 = 0x1018
 )
 
+// Remaining standard operation codes from PIMA 15740:2000 Table 18.
+const (
+	OpGetThumb             uint16 = 0x100A
+	OpInitiateCapture      uint16 = 0x100E
+	OpResetDevice          uint16 = 0x1010
+	OpSelfTest             uint16 = 0x1011
+	OpPowerDown            uint16 = 0x1013
+	OpResetDevicePropValue uint16 = 0x1017
+	OpMoveObject           uint16 = 0x1019
+	OpCopyObject           uint16 = 0x101A
+	OpInitiateOpenCapture  uint16 = 0x101C
+)
+
+// Standard parameter values for PIMA 15740:2000 Table 18 operations (Tables 19, Clauses 10.4.17 and 10.4.23).
+const (
+	SelfTestDefault     uint32 = 0x0000
+	ResetAllDeviceProps uint32 = 0xFFFFFFFF
+)
+
 // ErrMalformedDataset reports a truncated or structurally invalid PTP dataset.
 var ErrMalformedDataset = errors.New("malformed PTP dataset")
 
@@ -117,8 +136,16 @@ type ObjectInfo struct {
 	Format              uint16
 	ProtectionStatus    uint16
 	Size                uint64
+	ThumbFormat         uint16
+	ThumbCompressedSize uint32
+	ThumbWidth          uint32
+	ThumbHeight         uint32
+	ImageWidth          uint32
+	ImageHeight         uint32
+	ImageBitDepth       uint32
 	Parent              uint32
 	AssociationType     uint16
+	AssociationDesc     uint32
 	SequenceNumber      uint32
 	Filename            string
 	CaptureDateRaw      string
@@ -344,13 +371,21 @@ func ParseObjectInfo(b []byte) (*ObjectInfo, error) {
 		return nil, fmt.Errorf("%w: ObjectInfo shorter than minimum (%d bytes)", ErrMalformedDataset, len(b))
 	}
 	o := &ObjectInfo{
-		StorageID:        binary.LittleEndian.Uint32(b[0:4]),
-		Format:           binary.LittleEndian.Uint16(b[4:6]),
-		ProtectionStatus: binary.LittleEndian.Uint16(b[6:8]),
-		Size:             uint64(binary.LittleEndian.Uint32(b[8:12])),
-		Parent:           binary.LittleEndian.Uint32(b[38:42]),
-		AssociationType:  binary.LittleEndian.Uint16(b[42:44]),
-		SequenceNumber:   binary.LittleEndian.Uint32(b[48:52]),
+		StorageID:           binary.LittleEndian.Uint32(b[0:4]),
+		Format:              binary.LittleEndian.Uint16(b[4:6]),
+		ProtectionStatus:    binary.LittleEndian.Uint16(b[6:8]),
+		Size:                uint64(binary.LittleEndian.Uint32(b[8:12])),
+		ThumbFormat:         binary.LittleEndian.Uint16(b[12:14]),
+		ThumbCompressedSize: binary.LittleEndian.Uint32(b[14:18]),
+		ThumbWidth:          binary.LittleEndian.Uint32(b[18:22]),
+		ThumbHeight:         binary.LittleEndian.Uint32(b[22:26]),
+		ImageWidth:          binary.LittleEndian.Uint32(b[26:30]),
+		ImageHeight:         binary.LittleEndian.Uint32(b[30:34]),
+		ImageBitDepth:       binary.LittleEndian.Uint32(b[34:38]),
+		Parent:              binary.LittleEndian.Uint32(b[38:42]),
+		AssociationType:     binary.LittleEndian.Uint16(b[42:44]),
+		AssociationDesc:     binary.LittleEndian.Uint32(b[44:48]),
+		SequenceNumber:      binary.LittleEndian.Uint32(b[48:52]),
 	}
 	off := 52
 	for _, dst := range []*string{&o.Filename, &o.CaptureDateRaw, &o.ModificationDateRaw} {
@@ -382,16 +417,16 @@ func MarshalObjectInfo(o *ObjectInfo) []byte {
 	out = binary.LittleEndian.AppendUint16(out, o.Format)
 	out = binary.LittleEndian.AppendUint16(out, o.ProtectionStatus)
 	out = binary.LittleEndian.AppendUint32(out, uint32(o.Size))
-	out = binary.LittleEndian.AppendUint16(out, 0) // ThumbFormat.
-	out = binary.LittleEndian.AppendUint32(out, 0) // ThumbCompressedSize.
-	out = binary.LittleEndian.AppendUint32(out, 0) // ThumbPixWidth.
-	out = binary.LittleEndian.AppendUint32(out, 0) // ThumbPixHeight.
-	out = binary.LittleEndian.AppendUint32(out, 0) // ImagePixWidth.
-	out = binary.LittleEndian.AppendUint32(out, 0) // ImagePixHeight.
-	out = binary.LittleEndian.AppendUint32(out, 0) // ImageBitDepth.
+	out = binary.LittleEndian.AppendUint16(out, o.ThumbFormat)
+	out = binary.LittleEndian.AppendUint32(out, o.ThumbCompressedSize)
+	out = binary.LittleEndian.AppendUint32(out, o.ThumbWidth)
+	out = binary.LittleEndian.AppendUint32(out, o.ThumbHeight)
+	out = binary.LittleEndian.AppendUint32(out, o.ImageWidth)
+	out = binary.LittleEndian.AppendUint32(out, o.ImageHeight)
+	out = binary.LittleEndian.AppendUint32(out, o.ImageBitDepth)
 	out = binary.LittleEndian.AppendUint32(out, o.Parent)
 	out = binary.LittleEndian.AppendUint16(out, o.AssociationType)
-	out = binary.LittleEndian.AppendUint32(out, 0) // AssociationDesc.
+	out = binary.LittleEndian.AppendUint32(out, o.AssociationDesc)
 	out = binary.LittleEndian.AppendUint32(out, o.SequenceNumber)
 	out = append(out, encodeCountedUTF16(o.Filename)...)
 	out = append(out, encodeCountedUTF16(o.CaptureDateRaw)...)
