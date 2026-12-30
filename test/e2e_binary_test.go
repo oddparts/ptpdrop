@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -37,6 +38,24 @@ func pickStorageTestRoot(t *testing.T) string {
 	}
 	t.Skip("no writable mount point with a separate filesystem device available for mount guard E2E")
 	return ""
+}
+
+// safeBuffer serializes daemon log reads from the healthcheck loop against exec writer goroutines.
+type safeBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *safeBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *safeBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }
 
 func freePort(t *testing.T) int {
@@ -114,7 +133,7 @@ layout = "flat"
 
 	// Start daemon binary with base_path=/ptpdrop.
 	daemon := exec.Command(bin, "run", "--config", cfgPath, "--log-level", "warn", "--log-format", "text")
-	var dlog bytes.Buffer
+	var dlog safeBuffer
 	daemon.Stdout = &dlog
 	daemon.Stderr = &dlog
 	require.NoError(t, daemon.Start())
