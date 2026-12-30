@@ -369,6 +369,10 @@ func (c *Conn) Exec(ctx context.Context, op uint16, params []uint32, dataOut []b
 	if c.closedFl.Load() {
 		return nil, errors.New("ptpip: connection is closed")
 	}
+	// Do not emit a new transaction for an already-canceled caller context (see CIPA DC-X005 2.3.12).
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("operation 0x%04x canceled: %w", op, err)
+	}
 	if dst == nil {
 		dst = io.Discard
 	}
@@ -396,17 +400,30 @@ func (c *Conn) Exec(ctx context.Context, op uint16, params []uint32, dataOut []b
 	})
 	defer stopCancel()
 
+	// wrapWriteErr reports context cancellation in preference to a deadline-induced socket error
+	// so callers reliably observe context.Canceled / context.DeadlineExceeded.
+	wrapWriteErr := func(label string, err error) error {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return fmt.Errorf("operation 0x%04x canceled: %w", op, ctxErr)
+		}
+		var ne net.Error
+		if dl, ok := ctx.Deadline(); ok && !time.Now().Before(dl) && errors.As(err, &ne) && ne.Timeout() {
+			return fmt.Errorf("operation 0x%04x canceled: %w", op, context.DeadlineExceeded)
+		}
+		return fmt.Errorf("%s: %w", label, err)
+	}
+
 	phase := wire.PhaseNoDataOrIn
 	if dataOut != nil {
 		phase = wire.PhaseDataOut
 	}
 	if err := wire.WritePacket(c.cmd, wire.PktOperationRequest, wire.EncodeOpRequest(phase, op, txID, params)); err != nil {
-		return nil, fmt.Errorf("writing operation 0x%04x request: %w", op, err)
+		return nil, wrapWriteErr(fmt.Sprintf("writing operation 0x%04x request", op), err)
 	}
 
 	if dataOut != nil {
 		if err := wire.WritePacket(c.cmd, wire.PktStartData, wire.EncodeStartData(txID, uint64(len(dataOut)))); err != nil {
-			return nil, fmt.Errorf("writing StartData: %w", err)
+			return nil, wrapWriteErr("writing StartData", err)
 		}
 		// CIPA: zero or more Data packets followed by final payload (or empty payload when total is 0) in EndData.
 		const piece = 64 * 1024
@@ -414,13 +431,13 @@ func (c *Conn) Exec(ctx context.Context, op uint16, params []uint32, dataOut []b
 		for len(rem) > piece {
 			setOpDeadlines()
 			if err := wire.WritePacket(c.cmd, wire.PktData, wire.EncodeDataPacket(txID, rem[:piece])); err != nil {
-				return nil, fmt.Errorf("writing Data packet: %w", err)
+				return nil, wrapWriteErr("writing Data packet", err)
 			}
 			rem = rem[piece:]
 		}
 		setOpDeadlines()
 		if err := wire.WritePacket(c.cmd, wire.PktEndData, wire.EncodeDataPacket(txID, rem)); err != nil {
-			return nil, fmt.Errorf("writing EndData packet: %w", err)
+			return nil, wrapWriteErr("writing EndData packet", err)
 		}
 	}
 
@@ -436,6 +453,12 @@ func (c *Conn) Exec(ctx context.Context, op uint16, params []uint32, dataOut []b
 		if err != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return nil, fmt.Errorf("operation 0x%04x canceled: %w", op, ctxErr)
+			}
+			// Socket read deadline is set to ctx.Deadline() when earlier than ioTimeout, so the
+			// kernel deadline can trip a few microseconds before ctx.Err() is published.
+			var ne net.Error
+			if dl, ok := ctx.Deadline(); ok && !time.Now().Before(dl) && errors.As(err, &ne) && ne.Timeout() {
+				return nil, fmt.Errorf("operation 0x%04x canceled: %w", op, context.DeadlineExceeded)
 			}
 			return nil, fmt.Errorf("reading operation 0x%04x response: %w", op, err)
 		}
