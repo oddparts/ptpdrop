@@ -67,6 +67,8 @@ type Camera struct {
 	RemoteMode       bool       `toml:"remote_mode"`
 	EventMode        bool       `toml:"event_mode"`
 	Advertise        bool       `toml:"advertise"`
+	// ChunkedDownload opts into resumable GetPartialObject chunks instead of whole GetObject streams.
+	ChunkedDownload bool `toml:"chunked_download"`
 
 	// Templates is the precompiled layout template set, populated by Validate.
 	Templates *layout.Templates `toml:"-"`

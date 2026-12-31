@@ -498,12 +498,13 @@ func (r *runner) execDownload(ctx context.Context, toDl []plan.Item, byHandle ma
 		r.mgr.notifier.SetPending(cam.Name, remaining)
 
 		task := transfer.Task{
-			Handle:     it.Handle,
-			Info:       cand.Info,
-			Dir:        cam.Dir,
-			TargetRel:  it.TargetRel,
-			CameraName: cam.Name,
-			Serial:     r.getSerial(),
+			Handle:      it.Handle,
+			Info:        cand.Info,
+			Dir:         cam.Dir,
+			TargetRel:   it.TargetRel,
+			CameraName:  cam.Name,
+			Serial:      r.getSerial(),
+			PreferWhole: !cam.ChunkedDownload,
 		}
 		res, err := transfer.DownloadFile(ctx, r.client, task, transfer.DefaultChunkSize, func(done, total uint64) {
 			now := time.Now()

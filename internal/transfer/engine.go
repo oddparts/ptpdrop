@@ -35,6 +35,8 @@ type Task struct {
 	TargetRel  string // relative slash-separated target path below Dir.
 	CameraName string
 	Serial     string
+	// PreferWhole streams from offset 0 with GetObject instead of resuming chunks via GetPartialObject.
+	PreferWhole bool
 }
 
 // Result summarizes a completed or skipped-existing download.
@@ -161,7 +163,7 @@ func DownloadFile(
 		return nil, err
 	}
 
-	if t.Info.Size >= wholeObjectThreshold {
+	if t.PreferWhole || t.Info.Size >= wholeObjectThreshold {
 		if err := f.Truncate(0); err != nil {
 			return nil, fmt.Errorf("resetting partial before whole-object stream: %w", err)
 		}
