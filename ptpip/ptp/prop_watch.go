@@ -11,10 +11,8 @@ type PropUpdate struct {
 	Err   error
 }
 
-// WatchProperty streams DevicePropChanged (0x4006) updates for code through hub.
-// It subscribes before the initial read so no concurrent change is missed. Some bodies
-// emit 0x4006 only for external changes; callers making their own SetProp can also
-// read the new value directly. The channel closes on ctx cancellation or hub close.
+// WatchProperty streams DevicePropChanged (0x4006) updates for code, subscribing
+// before the initial read. Bodies may emit 0x4006 only for external changes. Closes on ctx/hub close.
 func WatchProperty(ctx context.Context, c *Client, hub *EventHub, code uint16, buf int) (<-chan PropUpdate, error) {
 	if c == nil || hub == nil {
 		return nil, errors.New("ptp: WatchProperty requires non-nil client and hub")

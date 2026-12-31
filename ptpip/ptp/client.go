@@ -97,9 +97,8 @@ func (c *Client) GetDeviceInfo(ctx context.Context) (*DeviceInfo, error) {
 	return ParseDeviceInfo(data)
 }
 
-// OpenSession opens a PTP session with the caller's session ID (including zero).
-// Only InvalidParameter for an ID other than 1 triggers a single legacy retry with ID 1.
-// SessionAlreadyOpen is returned to the caller; closing another client's session is not automatic.
+// OpenSession opens a session with the caller's ID, retrying ID 1 only on InvalidParameter
+// when ID != 1. SessionAlreadyOpen is returned without closing another client's session.
 func (c *Client) OpenSession(ctx context.Context, sessionID uint32) error {
 	_, err := c.t.Exec(ctx, OpOpenSession, []uint32{sessionID}, nil, io.Discard)
 	if sessionID != 1 && ptpip.IsResponseCode(err, RespInvalidParameter) {
@@ -146,9 +145,8 @@ func (c *Client) GetStorageIDs(ctx context.Context) ([]uint32, error) {
 	return ParseStorageIDs(data)
 }
 
-// GetObjectHandles fetches handles for storage, format and parent. Format 0 selects
-// all formats; parent 0 selects all handles, 0xFFFFFFFF selects root-of-store
-// children only, and an association handle selects that association's direct children.
+// GetObjectHandles fetches handles (format 0 = all formats). Parent 0 selects all handles,
+// 0xFFFFFFFF selects root-of-store children only, and a handle selects its direct children.
 func (c *Client) GetObjectHandles(ctx context.Context, storageID, format, parent uint32) ([]uint32, error) {
 	data, err := c.getData(ctx, OpGetObjectHandles, []uint32{storageID, format, parent})
 	if err != nil {
@@ -220,9 +218,8 @@ func (w *countWriter) Write(p []byte) (int, error) {
 }
 
 // GetPartialObject reads up to size bytes starting at offset, returning bytes written to dst.
-// A short data phase at the end of an object is normal; the response parameter reporting
-// bytes transferred is available via GetPartialObjectInfo. Offset and size are uint32
-// wire fields, so offsets of 2^32 or greater cannot be requested by this operation.
+// Short final data phases are normal; transferred byte count is in GetPartialObjectInfo.
+// Offset and size are uint32 wire fields, so offsets >= 2^32 are not addressable here.
 func (c *Client) GetPartialObject(ctx context.Context, handle uint32, offset, size uint32, dst io.Writer) (int64, error) {
 	cw := &countWriter{w: dst}
 	_, err := c.t.Exec(ctx, OpGetPartialObject, []uint32{handle, offset, size}, nil, cw)

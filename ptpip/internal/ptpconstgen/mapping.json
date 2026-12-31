@@ -1,23 +1,396 @@
 {
   "entries": [
-    {"macro":"PTP_OC_GetDeviceInfo","go_name":"OpGetDeviceInfo","group":"Op","type":"uint16","source":"libpict"},
-    {"macro":"PTP_OC_OpenSession","go_name":"OpOpenSession","group":"Op","type":"uint16","source":"libpict"},
-    {"macro":"PTP_OC_CloseSession","go_name":"OpCloseSession","group":"Op","type":"uint16","source":"libpict"},
-    {"macro":"PTP_OC_GetStorageIDs","go_name":"OpGetStorageIDs","group":"Op","type":"uint16","source":"libpict"},
-    {"macro":"PTP_OC_GetStorageInfo","go_name":"OpGetStorageInfo","group":"Op","type":"uint16","source":"libpict"},
-    {"macro":"PTP_OC_GetNumObjects","go_name":"OpGetNumObjects","group":"Op","type":"uint16","source":"libpict"},
-    {"macro":"PTP_OC_GetObjectHandles","go_name":"OpGetObjectHandles","group":"Op","type":"uint16","source":"libpict"},
-    {"macro":"PTP_OC_GetObjectInfo","go_name":"OpGetObjectInfo","group":"Op","type":"uint16","source":"libpict"},
-    {"macro":"PTP_OC_GetObject","go_name":"OpGetObject","group":"Op","type":"uint16","source":"libpict"},
-    {"macro":"PTP_OC_DeleteObject","go_name":"OpDeleteObject","group":"Op","type":"uint16","source":"libpict"},
-    {"macro":"PTP_OC_SendObjectInfo","go_name":"OpSendObjectInfo","group":"Op","type":"uint16","source":"libpict"},
-    {"macro":"PTP_OC_SendObject","go_name":"OpSendObject","group":"Op","type":"uint16","source":"libpict"},
-    {"macro":"PTP_OC_InitiateCapture","go_name":"OpInitiateCapture","group":"Op","type":"uint16","source":"libpict"},
-    {"macro":"PTP_OC_GetThumb","go_name":"OpGetThumb","group":"Op","type":"uint16","source":"libpict"},
-    {"macro":"PTP_OC_SetObjectProtection","go_name":"OpSetObjectProtection","group":"Op","type":"uint16","source":"libpict"},
-    {"macro":"PTP_OC_GetDevicePropDesc","go_name":"OpGetDevicePropDesc","group":"Op","type":"uint16","source":"libpict"},
-    {"macro":"PTP_OC_GetDevicePropValue","go_name":"OpGetDevicePropValue","group":"Op","type":"uint16","source":"libpict"},
-    {"macro":"PTP_OC_SetDevicePropValue","go_name":"OpSetDevicePropValue","group":"Op","type":"uint16","source":"libpict"},
-    {"macro":"PTP_OC_ResetDevicePropValue","go_name":"OpResetDevicePropValue","group":"Op","type":"uint16","source":"libpict"}
+    {
+      "macro": "PTP_OC_GetDeviceInfo",
+      "go_name": "OpGetDeviceInfo",
+      "group": "Op",
+      "type": "uint16",
+      "source": "libpict"
+    },
+    {
+      "macro": "PTP_OC_OpenSession",
+      "go_name": "OpOpenSession",
+      "group": "Op",
+      "type": "uint16",
+      "source": "libpict"
+    },
+    {
+      "macro": "PTP_OC_CloseSession",
+      "go_name": "OpCloseSession",
+      "group": "Op",
+      "type": "uint16",
+      "source": "libpict"
+    },
+    {
+      "macro": "PTP_OC_GetStorageIDs",
+      "go_name": "OpGetStorageIDs",
+      "group": "Op",
+      "type": "uint16",
+      "source": "libpict"
+    },
+    {
+      "macro": "PTP_OC_GetStorageInfo",
+      "go_name": "OpGetStorageInfo",
+      "group": "Op",
+      "type": "uint16",
+      "source": "libpict"
+    },
+    {
+      "macro": "PTP_OC_GetNumObjects",
+      "go_name": "OpGetNumObjects",
+      "group": "Op",
+      "type": "uint16",
+      "source": "libpict"
+    },
+    {
+      "macro": "PTP_OC_GetObjectHandles",
+      "go_name": "OpGetObjectHandles",
+      "group": "Op",
+      "type": "uint16",
+      "source": "libpict"
+    },
+    {
+      "macro": "PTP_OC_GetObjectInfo",
+      "go_name": "OpGetObjectInfo",
+      "group": "Op",
+      "type": "uint16",
+      "source": "libpict"
+    },
+    {
+      "macro": "PTP_OC_GetObject",
+      "go_name": "OpGetObject",
+      "group": "Op",
+      "type": "uint16",
+      "source": "libpict"
+    },
+    {
+      "macro": "PTP_OC_DeleteObject",
+      "go_name": "OpDeleteObject",
+      "group": "Op",
+      "type": "uint16",
+      "source": "libpict"
+    },
+    {
+      "macro": "PTP_OC_SendObjectInfo",
+      "go_name": "OpSendObjectInfo",
+      "group": "Op",
+      "type": "uint16",
+      "source": "libpict"
+    },
+    {
+      "macro": "PTP_OC_SendObject",
+      "go_name": "OpSendObject",
+      "group": "Op",
+      "type": "uint16",
+      "source": "libpict"
+    },
+    {
+      "macro": "PTP_OC_InitiateCapture",
+      "go_name": "OpInitiateCapture",
+      "group": "Op",
+      "type": "uint16",
+      "source": "libpict"
+    },
+    {
+      "macro": "PTP_OC_GetThumb",
+      "go_name": "OpGetThumb",
+      "group": "Op",
+      "type": "uint16",
+      "source": "libpict"
+    },
+    {
+      "macro": "PTP_OC_SetObjectProtection",
+      "go_name": "OpSetObjectProtection",
+      "group": "Op",
+      "type": "uint16",
+      "source": "libpict"
+    },
+    {
+      "macro": "PTP_OC_GetDevicePropDesc",
+      "go_name": "OpGetDevicePropDesc",
+      "group": "Op",
+      "type": "uint16",
+      "source": "libpict"
+    },
+    {
+      "macro": "PTP_OC_GetDevicePropValue",
+      "go_name": "OpGetDevicePropValue",
+      "group": "Op",
+      "type": "uint16",
+      "source": "libpict"
+    },
+    {
+      "macro": "PTP_OC_SetDevicePropValue",
+      "go_name": "OpSetDevicePropValue",
+      "group": "Op",
+      "type": "uint16",
+      "source": "libpict"
+    },
+    {
+      "macro": "PTP_OC_ResetDevicePropValue",
+      "go_name": "OpResetDevicePropValue",
+      "group": "Op",
+      "type": "uint16",
+      "source": "libpict"
+    },
+    {
+      "macro": "PTP_EC_CancelTransaction",
+      "go_name": "EventCancelTransaction",
+      "group": "Event",
+      "type": "uint16",
+      "source": "libpict"
+    },
+    {
+      "macro": "PTP_EC_CaptureComplete",
+      "go_name": "EventCaptureComplete",
+      "group": "Event",
+      "type": "uint16",
+      "source": "libpict"
+    },
+    {
+      "macro": "PTP_EC_DeviceInfoChanged",
+      "go_name": "EventDeviceInfoChanged",
+      "group": "Event",
+      "type": "uint16",
+      "source": "libpict"
+    },
+    {
+      "macro": "PTP_EC_DevicePropChanged",
+      "go_name": "EventDevicePropChanged",
+      "group": "Event",
+      "type": "uint16",
+      "source": "libpict"
+    },
+    {
+      "macro": "PTP_EC_DeviceReset",
+      "go_name": "EventDeviceReset",
+      "group": "Event",
+      "type": "uint16",
+      "source": "libpict"
+    },
+    {
+      "macro": "PTP_EC_ObjectAdded",
+      "go_name": "EventObjectAdded",
+      "group": "Event",
+      "type": "uint16",
+      "source": "libpict"
+    },
+    {
+      "macro": "PTP_EC_ObjectInfoChanged",
+      "go_name": "EventObjectInfoChanged",
+      "group": "Event",
+      "type": "uint16",
+      "source": "libpict"
+    },
+    {
+      "macro": "PTP_EC_ObjectRemoved",
+      "go_name": "EventObjectRemoved",
+      "group": "Event",
+      "type": "uint16",
+      "source": "libpict"
+    },
+    {
+      "macro": "PTP_EC_RequestObjectTransfer",
+      "go_name": "EventRequestObjectTransfer",
+      "group": "Event",
+      "type": "uint16",
+      "source": "libpict"
+    },
+    {
+      "macro": "PTP_EC_StorageInfoChanged",
+      "go_name": "EventStorageInfoChanged",
+      "group": "Event",
+      "type": "uint16",
+      "source": "libpict"
+    },
+    {
+      "macro": "PTP_EC_StoreAdded",
+      "go_name": "EventStoreAdded",
+      "group": "Event",
+      "type": "uint16",
+      "source": "libpict"
+    },
+    {
+      "macro": "PTP_EC_StoreFull",
+      "go_name": "EventStoreFull",
+      "group": "Event",
+      "type": "uint16",
+      "source": "libpict"
+    },
+    {
+      "macro": "PTP_EC_StoreRemoved",
+      "go_name": "EventStoreRemoved",
+      "group": "Event",
+      "type": "uint16",
+      "source": "libpict"
+    },
+    {
+      "macro": "PTP_EC_Undefined",
+      "go_name": "EventUndefined",
+      "group": "Event",
+      "type": "uint16",
+      "source": "libpict"
+    },
+    {
+      "macro": "PTP_EC_UnreportedStatus",
+      "go_name": "EventUnreportedStatus",
+      "group": "Event",
+      "type": "uint16",
+      "source": "libpict"
+    },
+    {
+      "macro": "PTP_OF_Association",
+      "go_name": "FormatAssociation",
+      "group": "Format",
+      "type": "uint16",
+      "source": "libpict"
+    },
+    {
+      "macro": "PTP_OF_BMP",
+      "go_name": "FormatBMP",
+      "group": "Format",
+      "type": "uint16",
+      "source": "libpict"
+    },
+    {
+      "macro": "PTP_OF_CIFF",
+      "go_name": "FormatCIFF",
+      "group": "Format",
+      "type": "uint16",
+      "source": "libpict"
+    },
+    {
+      "macro": "PTP_OF_FlashPix",
+      "go_name": "FormatFlashPix",
+      "group": "Format",
+      "type": "uint16",
+      "source": "libpict"
+    },
+    {
+      "macro": "PTP_OF_GIF",
+      "go_name": "FormatGIF",
+      "group": "Format",
+      "type": "uint16",
+      "source": "libpict"
+    },
+    {
+      "macro": "PTP_OF_JFIF",
+      "go_name": "FormatJFIF",
+      "group": "Format",
+      "type": "uint16",
+      "source": "libpict"
+    },
+    {
+      "macro": "PTP_OF_JP2",
+      "go_name": "FormatJP2",
+      "group": "Format",
+      "type": "uint16",
+      "source": "libpict"
+    },
+    {
+      "macro": "PTP_OF_JPEG",
+      "go_name": "FormatJPEG",
+      "group": "Format",
+      "type": "uint16",
+      "source": "libpict"
+    },
+    {
+      "macro": "PTP_OF_JPX",
+      "go_name": "FormatJPX",
+      "group": "Format",
+      "type": "uint16",
+      "source": "libpict"
+    },
+    {
+      "macro": "PTP_OF_PCD",
+      "go_name": "FormatPCD",
+      "group": "Format",
+      "type": "uint16",
+      "source": "libpict"
+    },
+    {
+      "macro": "PTP_OF_PICT",
+      "go_name": "FormatPICT",
+      "group": "Format",
+      "type": "uint16",
+      "source": "libpict"
+    },
+    {
+      "macro": "PTP_OF_PNG",
+      "go_name": "FormatPNG",
+      "group": "Format",
+      "type": "uint16",
+      "source": "libpict"
+    },
+    {
+      "macro": "PTP_OF_TIFF",
+      "go_name": "FormatTIFF",
+      "group": "Format",
+      "type": "uint16",
+      "source": "libpict"
+    },
+    {
+      "macro": "PTP_OC_CopyObject",
+      "go_name": "OpCopyObject",
+      "group": "Op",
+      "type": "uint16",
+      "source": "libpict"
+    },
+    {
+      "macro": "PTP_OC_FormatStore",
+      "go_name": "OpFormatStore",
+      "group": "Op",
+      "type": "uint16",
+      "source": "libpict"
+    },
+    {
+      "macro": "PTP_OC_GetPartialObject",
+      "go_name": "OpGetPartialObject",
+      "group": "Op",
+      "type": "uint16",
+      "source": "libpict"
+    },
+    {
+      "macro": "PTP_OC_InitiateOpenCapture",
+      "go_name": "OpInitiateOpenCapture",
+      "group": "Op",
+      "type": "uint16",
+      "source": "libpict"
+    },
+    {
+      "macro": "PTP_OC_MoveObject",
+      "go_name": "OpMoveObject",
+      "group": "Op",
+      "type": "uint16",
+      "source": "libpict"
+    },
+    {
+      "macro": "PTP_OC_PowerDown",
+      "go_name": "OpPowerDown",
+      "group": "Op",
+      "type": "uint16",
+      "source": "libpict"
+    },
+    {
+      "macro": "PTP_OC_ResetDevice",
+      "go_name": "OpResetDevice",
+      "group": "Op",
+      "type": "uint16",
+      "source": "libpict"
+    },
+    {
+      "macro": "PTP_OC_SelfTest",
+      "go_name": "OpSelfTest",
+      "group": "Op",
+      "type": "uint16",
+      "source": "libpict"
+    },
+    {
+      "macro": "PTP_OC_TerminateOpenCapture",
+      "go_name": "OpTerminateOpenCapture",
+      "group": "Op",
+      "type": "uint16",
+      "source": "libpict"
+    }
   ]
 }
