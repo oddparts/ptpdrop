@@ -549,12 +549,14 @@ func TestFullE2ESIGKILLMidDownloadAndResume(t *testing.T) {
 	require.NoError(t, os.MkdirAll(dir, 0o775))
 
 	webPort := freePort(t)
+	// Chunked .part resume is opt-in via chunked_download; default streams GetObject.
 	cfgPath := writeFullConfig(t, stateDir, webPort, "", fmt.Sprintf(`
 name = "bigcam"
 ip = "127.0.0.63"
 dir = %q
 extensions = [".CR2"]
 layout = "flat"
+chunked_download = true
 `, dir))
 
 	d1 := startFullDaemon(t, bin, cfgPath)
