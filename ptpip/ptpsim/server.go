@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"sort"
 	"time"
 
 	"oddparts.dev/ptpdrop/ptpip/internal/wire"
@@ -412,6 +413,52 @@ func (s *Simulator) handleObjectOp(conn net.Conn, wc io.Writer, op uint16, txID 
 			return wire.WritePacket(wc, wire.PktOperationResponse, wire.EncodeOpResponse(ptp.RespInvalidObjectHandle, txID, nil))
 		}
 		return respond(wc, txID, ptp.RespOK, nil, infoData)
+	case opEOSGetObjectInfoEx:
+		if !s.cfg.BatchInfoSupport {
+			return wire.WritePacket(wc, wire.PktOperationResponse, wire.EncodeOpResponse(ptp.RespOperationNotSupported, txID, nil))
+		}
+		if code := s.batchFail.Load(); code != 0 {
+			return wire.WritePacket(wc, wire.PktOperationResponse, wire.EncodeOpResponse(uint16(code), txID, nil))
+		}
+		storageID, parent, maxBytes := paramAt(0), paramAt(1), paramAt(2)
+		if maxBytes < 56 {
+			return wire.WritePacket(wc, wire.PktOperationResponse, wire.EncodeOpResponse(ptp.RespGeneralError, txID, nil))
+		}
+		s.mu.RLock()
+		nodes := make([]*node, 0)
+		for _, n := range s.nodes {
+			if storageID != 0xFFFFFFFF && storageID != 0x00010001 {
+				continue
+			}
+			if parent == 0xFFFFFFFF {
+				if n.parentH == 0 {
+					nodes = append(nodes, n)
+				}
+			} else if n.parentH == parent {
+				nodes = append(nodes, n)
+			}
+		}
+		sort.Slice(nodes, func(i, j int) bool { return nodes[i].handle < nodes[j].handle })
+		out := make([]byte, 4, 4+56*len(nodes))
+		binary.LittleEndian.PutUint32(out[0:4], uint32(len(nodes)))
+		for _, n := range nodes {
+			info := s.objectInfoLocked(n)
+			rec := make([]byte, 56)
+			binary.LittleEndian.PutUint32(rec[0:4], 56)
+			binary.LittleEndian.PutUint32(rec[4:8], n.handle)
+			binary.LittleEndian.PutUint32(rec[8:12], info.StorageID)
+			binary.LittleEndian.PutUint16(rec[12:14], info.Format)
+			binary.LittleEndian.PutUint16(rec[14:16], info.ProtectionStatus)
+			if info.ProtectionStatus != 0 {
+				rec[20] = 1
+			}
+			binary.LittleEndian.PutUint32(rec[24:28], uint32(info.Size))
+			copy(rec[36:52], info.Filename)
+			binary.LittleEndian.PutUint32(rec[52:56], uint32(n.mtime.Unix()))
+			out = append(out, rec...)
+		}
+		s.mu.RUnlock()
+		return respond(wc, txID, ptp.RespOK, nil, out)
 	case ptp.OpGetTransferList:
 		if !s.cfg.TransferListSupport {
 			return wire.WritePacket(wc, wire.PktOperationResponse, wire.EncodeOpResponse(ptp.RespOperationNotSupported, txID, nil))

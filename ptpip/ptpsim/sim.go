@@ -31,6 +31,8 @@ type Config struct {
 	DotZeroDates bool
 	// TransferListSupport enables opcode 0x9408; otherwise it replies OperationNotSupported.
 	TransferListSupport bool
+	// BatchInfoSupport enables Canon GetObjectInfoEx (0x9109) directory listings.
+	BatchInfoSupport bool
 	// RootOnlyTopLevel makes parent=0 handle queries return only top-level folders/files.
 	RootOnlyTopLevel bool
 }
@@ -61,6 +63,7 @@ type Simulator struct {
 	online      atomic.Bool
 	cardPresent atomic.Bool
 	busy        atomic.Bool
+	batchFail   atomic.Uint32
 
 	connsMu sync.Mutex
 	conns   map[netConn]bool
@@ -261,6 +264,11 @@ func (s *Simulator) SetProtection(handle uint32, protected bool) {
 	}
 }
 
+// SetBatchInfoFailure forces GetObjectInfoEx to reply with code (0 restores normal replies).
+func (s *Simulator) SetBatchInfoFailure(code uint16) {
+	s.batchFail.Store(uint32(code))
+}
+
 // SetTransferList sets the handles returned by GetTransferList.
 func (s *Simulator) SetTransferList(handles []uint32) {
 	s.mu.Lock()
@@ -315,6 +323,8 @@ func dateRaw(t time.Time, dotZero bool) string {
 	}
 	return s
 }
+
+const opEOSGetObjectInfoEx uint16 = 0x9109
 
 // formatExifJPEG and formatCanonCR2 are PIMA 15740 Table 14 EXIF/JPEG and Canon's
 // vendor-defined RAW CR2 ObjectFormatCode (PIMA 15740 clause 6.2 vendor range 0xB000-0xBFFF).
@@ -416,20 +426,24 @@ func (s *Simulator) deviceInfo() *ptp.DeviceInfo {
 		imageFormats = append(imageFormats, f)
 	}
 	sort.Slice(imageFormats, func(i, j int) bool { return imageFormats[i] < imageFormats[j] })
+	ops := []uint16{
+		ptp.OpGetDeviceInfo, ptp.OpOpenSession, ptp.OpCloseSession, ptp.OpGetStorageIDs,
+		ptp.OpGetObjectHandles, ptp.OpGetObjectInfo, ptp.OpGetObject, ptp.OpGetPartialObject,
+		0x9114, 0x9115,
+	}
+	if s.cfg.BatchInfoSupport {
+		ops = append(ops, opEOSGetObjectInfoEx)
+	}
 	return &ptp.DeviceInfo{
 		StandardVersion:        100,
 		VendorExtensionID:      6,
 		VendorExtensionVersion: 100,
 		VendorExtensionDesc:    "canon",
-		OperationsSupported: []uint16{
-			ptp.OpGetDeviceInfo, ptp.OpOpenSession, ptp.OpCloseSession, ptp.OpGetStorageIDs,
-			ptp.OpGetObjectHandles, ptp.OpGetObjectInfo, ptp.OpGetObject, ptp.OpGetPartialObject,
-			0x9114, 0x9115,
-		},
-		ImageFormatsSupported: imageFormats,
-		Manufacturer:          s.cfg.Manufacturer,
-		Model:                 s.cfg.Model,
-		DeviceVersion:         s.cfg.DeviceVer,
-		SerialNumber:          s.cfg.Serial,
+		OperationsSupported:    ops,
+		ImageFormatsSupported:  imageFormats,
+		Manufacturer:           s.cfg.Manufacturer,
+		Model:                  s.cfg.Model,
+		DeviceVersion:          s.cfg.DeviceVer,
+		SerialNumber:           s.cfg.Serial,
 	}
 }
