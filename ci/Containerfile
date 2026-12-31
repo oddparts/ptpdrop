@@ -69,8 +69,9 @@ COPY --from=cbuild /tmp/pict-client-bin /usr/local/bin/pict-client
 
 # Pre-fetch module graph at image build time so checks run offline.
 COPY go.mod go.sum /tmp/modsrc/
+COPY ptpip/go.mod /tmp/modsrc/ptpip/go.mod
 RUN cd /tmp/modsrc \
-    && GOMODCACHE=/opt/gomod GOPROXY=https://proxy.golang.org,direct GOSUMDB=sum.golang.org go mod download all \
+    && GOWORK=off GOMODCACHE=/opt/gomod GOPROXY=https://proxy.golang.org,direct GOSUMDB=sum.golang.org go mod download all \
     && chmod -R a+rwX /opt/gomod \
     && rm -rf /tmp/modsrc \
     && golangci-lint version \

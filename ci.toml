@@ -1,5 +1,5 @@
 image = "ci/Containerfile"
-inputs = ["go.mod", "go.sum", "test/images"]
+inputs = ["go.mod", "go.sum", "ptpip/go.mod", "test/images"]
 timeout = 900
 cpus = "2"
 memory = "4g"
