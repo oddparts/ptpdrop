@@ -7,7 +7,20 @@ import (
 )
 
 func TestChunkedDownloadDefaultsFalseAndParsesOptIn(t *testing.T) {
-	cfg, err := Parse([]byte("state_dir = \"/tmp/ptpdrop-state\"\n\n[[cameras]]\nname = \"a\"\nip = \"10.0.0.1\"\ndir = \"/tmp/a\"\n\n[[cameras]]\nname = \"b\"\nip = \"10.0.0.2\"\ndir = \"/tmp/b\"\nchunked_download = true\n"))
+	cfg, err := Parse([]byte(`
+state_dir = "/tmp/ptpdrop-state"
+
+[[cameras]]
+name = "a"
+ip = "10.0.0.1"
+dir = "/tmp/a"
+
+[[cameras]]
+name = "b"
+ip = "10.0.0.2"
+dir = "/tmp/b"
+chunked_download = true
+`))
 	require.NoError(t, err)
 	require.Len(t, cfg.Cameras, 2)
 	require.False(t, cfg.Cameras[0].ChunkedDownload)
