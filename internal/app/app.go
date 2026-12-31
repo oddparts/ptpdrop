@@ -379,10 +379,10 @@ func liveReadObjects(ctx context.Context, st *store.Store, cam *config.Camera, s
 		_, _ = fmt.Fprintf(progressW, "\rEnumerating card metadata: %d/%d files (press Ctrl-C to cancel)   ", done, total)
 	}
 	objects, stats, err := catalog.Enumerate(ctx, cli, st, catalog.Options{
-		StorageID: 0,
-		Serial:    dev.SerialNumber,
+		StorageID:  0,
+		Serial:     dev.SerialNumber,
 		DeviceInfo: dev,
-		Progress:  progress,
+		Progress:   progress,
 	})
 	if progressed {
 		_, _ = fmt.Fprintln(progressW)

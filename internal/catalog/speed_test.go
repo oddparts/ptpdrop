@@ -16,9 +16,10 @@ type slowMock struct {
 }
 
 func (s *slowMock) Exec(ctx context.Context, op uint16, params []uint32, dataOut []byte, dst io.Writer) ([]uint32, error) {
-	if op == ptp.OpGetObjectInfo {
+	switch op {
+	case ptp.OpGetObjectInfo:
 		time.Sleep(2 * time.Millisecond)
-	} else if op == ptp.OpGetObjectHandles {
+	case ptp.OpGetObjectHandles:
 		time.Sleep(1 * time.Millisecond)
 	}
 	return s.base.Exec(ctx, op, params, dataOut, dst)

@@ -15,11 +15,6 @@ import (
 	"oddparts.dev/ptpdrop/ptpip/ptp"
 )
 
-type testItem struct {
-	info   ptp.ObjectInfo
-	handle uint32
-}
-
 type mockCam struct {
 	mu          sync.Mutex
 	items       map[uint32]ptp.ObjectInfo
@@ -30,9 +25,9 @@ type mockCam struct {
 	cancelAfter int
 	cancelFn    context.CancelFunc
 
-	oiCalls     int
-	fileOICalls int
-	batchCalls  int
+	oiCalls      int
+	fileOICalls  int
+	batchCalls   int
 	handlesCalls int
 }
 
@@ -182,7 +177,7 @@ func (s *memCacheStore) ReplaceObjectCache(_ context.Context, _ string, objects 
 func buildLargeCam(batch bool, folders, perFolder int) *mockCam {
 	m := newMockCam()
 	m.batchOK = batch
-	h := uint32(100)
+	h := uint32(100000)
 	for f := 0; f < folders; f++ {
 		fh := uint32(1000 + f)
 		m.addFolder(fh, 0, fmt.Sprintf("%03dCANON", f+1))

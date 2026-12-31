@@ -16,9 +16,9 @@ import (
 )
 
 const (
-	maxBatchBytes   = uint32(0x200000) // 2 MiB max response budget per batch folder call.
-	maxBatchFolders = 10000
-	oiHandleTimeout = 20 * time.Second
+	maxBatchBytes                    = uint32(0x200000) // 2 MiB max response budget per batch folder call.
+	maxBatchFolders                  = 10000
+	oiHandleTimeout                  = 20 * time.Second
 	respAccessDenied          uint16 = 0x200F // PIMA Table 20 AccessDenied.
 	respParameterNotSupported uint16 = 0x2006 // PIMA Table 20 ParameterNotSupported.
 )
@@ -31,16 +31,16 @@ type CacheStore interface {
 
 // Stats records how one enumeration pass obtained metadata (for observability and benchmarks).
 type Stats struct {
-	Serial     string
-	Handles    int
-	FromCache  int
-	FromBatch  int
-	BatchCalls int
-	OICalls    int // Standard GetObjectInfo (0x1008) calls issued.
+	Serial      string
+	Handles     int
+	FromCache   int
+	FromBatch   int
+	BatchCalls  int
+	OICalls     int // Standard GetObjectInfo (0x1008) calls issued.
 	SkippedGone int
-	CacheValid bool
-	UsedBatch  bool
-	Elapsed    time.Duration
+	CacheValid  bool
+	UsedBatch   bool
+	Elapsed     time.Duration
 }
 
 // Options configures an enumeration pass.
