@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"oddparts.dev/ptpdrop/internal/catalog"
 	"oddparts.dev/ptpdrop/internal/config"
 	"oddparts.dev/ptpdrop/internal/dirmirror"
 	"oddparts.dev/ptpdrop/internal/plan"
@@ -188,22 +189,22 @@ func (r *runner) connect(ctx context.Context) error {
 	}()
 
 	cli := ptp.NewClient(conn)
+	// Match airnef's proven Canon sequence: DeviceInfo before OpenSession, session ID from InitCommandAck.
+	dctx, dcancel := context.WithTimeout(ctx, ioTimeout)
+	dev, err := cli.GetDeviceInfo(dctx)
+	dcancel()
+	if err != nil {
+		return fmt.Errorf("GetDeviceInfo: %w", err)
+	}
 	openCtx, cancel := context.WithTimeout(ctx, ioTimeout)
 	err = canon.OpenSession(openCtx, cli, canon.SessionOpts{
-		SessionID:  1,
+		SessionID:  conn.SessionID(),
 		RemoteMode: r.cam.RemoteMode,
 		EventMode:  r.cam.EventMode,
 	})
 	cancel()
 	if err != nil {
 		return err
-	}
-
-	dctx, dcancel := context.WithTimeout(ctx, ioTimeout)
-	dev, err := cli.GetDeviceInfo(dctx)
-	dcancel()
-	if err != nil {
-		return fmt.Errorf("GetDeviceInfo: %w", err)
 	}
 	sids, err := func() ([]uint32, error) {
 		sctx, scancel := context.WithTimeout(ctx, ioTimeout)
@@ -281,117 +282,15 @@ func (r *runner) closeSession() {
 
 func (r *runner) enumerate(ctx context.Context) (map[uint32]ptp.ObjectInfo, error) {
 	r.setProgressState(StateEnumerating)
-	handles, err := r.client.AllObjectHandles(ctx, r.storageID)
+	objects, st, err := catalog.Enumerate(ctx, r.client, r.mgr.st, catalog.Options{
+		StorageID: r.storageID,
+		Serial:    r.getSerial(),
+		Logger:    r.mgr.logger,
+	})
 	if err != nil {
-		return nil, fmt.Errorf("GetObjectHandles: %w", err)
+		return nil, err
 	}
-	handleSet := make(map[uint32]bool, len(handles))
-	for _, h := range handles {
-		handleSet[h] = true
-	}
-
-	cache, cerr := r.mgr.st.LoadObjectCache(ctx, r.serial)
-	cacheValid := cerr == nil && len(cache) > 0
-	freshFolders := map[uint32]ptp.ObjectInfo{}
-
-	if cacheValid {
-		for h, c := range cache {
-			if c.IsFolder() && !handleSet[h] {
-				cacheValid = false
-				break
-			}
-		}
-	}
-	if cacheValid {
-		for h, c := range cache {
-			if !c.IsFolder() || !handleSet[h] {
-				continue
-			}
-			info, err := r.client.GetObjectInfo(ctx, h)
-			if err != nil {
-				cacheValid = false
-				break
-			}
-			if info.Filename != c.Filename || info.Parent != c.Parent || info.CaptureDateRaw != c.CaptureDateRaw {
-				cacheValid = false
-				break
-			}
-			freshFolders[h] = *info
-		}
-	}
-
-	objects := make(map[uint32]ptp.ObjectInfo, len(handles))
-	var toFetch []uint32
-	if cacheValid {
-		for _, h := range handles {
-			if f, ok := freshFolders[h]; ok {
-				objects[h] = f
-			} else if c, ok := cache[h]; ok && !c.IsFolder() {
-				objects[h] = c
-			} else {
-				toFetch = append(toFetch, h)
-			}
-		}
-	} else {
-		toFetch = append(toFetch, handles...)
-	}
-
-	fetchOne := func(h uint32) error {
-		info, err := r.client.GetObjectInfo(ctx, h)
-		if err != nil {
-			if ptpip.IsResponseCode(err, ptp.RespInvalidObjectHandle) {
-				r.mgr.logger.Debug("object handle disappeared during enumeration", "handle", h)
-				return nil
-			}
-			return err
-		}
-		objects[h] = *info
-		return nil
-	}
-	for _, h := range toFetch {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		if err := fetchOne(h); err != nil {
-			return nil, fmt.Errorf("GetObjectInfo for handle %d: %w", h, err)
-		}
-	}
-
-	// Walk folder children to catch cameras whose root query lists only top-level folders.
-	folderQueue := []uint32{}
-	visitedFolder := map[uint32]bool{}
-	for h, obj := range objects {
-		if obj.IsFolder() {
-			folderQueue = append(folderQueue, h)
-		}
-	}
-	for len(folderQueue) > 0 {
-		fh := folderQueue[0]
-		folderQueue = folderQueue[1:]
-		if visitedFolder[fh] {
-			continue
-		}
-		visitedFolder[fh] = true
-		children, err := r.client.GetObjectHandles(ctx, r.storageID, 0, fh)
-		if err != nil {
-			return nil, fmt.Errorf("listing folder handle %d: %w", fh, err)
-		}
-		for _, ch := range children {
-			if _, known := objects[ch]; known {
-				continue
-			}
-			if err := fetchOne(ch); err != nil {
-				return nil, err
-			}
-			if obj, ok := objects[ch]; ok && obj.IsFolder() && !visitedFolder[ch] {
-				folderQueue = append(folderQueue, ch)
-			}
-		}
-	}
-
-	if err := r.mgr.st.ReplaceObjectCache(ctx, r.serial, objects); err != nil {
-		r.mgr.logger.Debug("saving object_cache failed", "error", err)
-	}
+	r.mgr.logger.Debug("enumerate pass complete", "camera", r.cam.Name, "stats", fmt.Sprintf("%+v", st))
 	return objects, nil
 }
 
@@ -626,6 +525,10 @@ func (r *runner) execDownload(ctx context.Context, toDl []plan.Item, byHandle ma
 			r.mu.Lock()
 			r.activeFile = nil
 			r.mu.Unlock()
+			if ptpip.IsResponseCode(err, ptp.RespInvalidObjectHandle) {
+				// Cached cross-session handle invalidated on camera; force fresh metadata next pass.
+				_ = r.mgr.st.ReplaceObjectCache(ctx, r.getSerial(), map[uint32]ptp.ObjectInfo{})
+			}
 			plain := plainTransferError(err)
 			r.setState(StateDownloading, plain, err.Error())
 			r.mgr.logger.Warn("file transfer failed", "camera", cam.Name, "file", cand.Info.Filename, "error", err)

@@ -153,6 +153,7 @@ func runCLI(ctx context.Context, args []string, out, errOut io.Writer) int {
 						Pending:    cmd.Bool("pending"),
 						Cached:     cmd.Bool("cached"),
 						JSON:       cmd.Bool("json"),
+						ErrOut:     errOut,
 					}, out)
 				},
 			},

@@ -306,7 +306,7 @@ func Dial(ctx context.Context, addr string, opts ...Option) (*Conn, error) {
 		evDone:    make(chan struct{}),
 		closed:    make(chan struct{}),
 	}
-	c.txCounter.Store(1)
+	c.txCounter.Store(0) // First transaction after Dial uses txID 1 (PIMA 9.3.1).
 	keep = true
 	keepEv = true
 	go c.eventLoop()

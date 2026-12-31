@@ -17,6 +17,7 @@ import (
 
 	"github.com/lmittmann/tint"
 	"golang.org/x/sync/errgroup"
+	"oddparts.dev/ptpdrop/internal/catalog"
 	"oddparts.dev/ptpdrop/internal/config"
 	"oddparts.dev/ptpdrop/internal/layout"
 	"oddparts.dev/ptpdrop/internal/manager"
@@ -314,7 +315,7 @@ func gatherPreviewCandidates(ctx context.Context, st *store.Store, cam *config.C
 		return plan.SampleCandidates(), "sample", "", nil
 	}
 	if opts.Live {
-		objects, serial, err := liveReadObjects(ctx, cam, stateDir)
+		objects, serial, err := liveReadObjects(ctx, st, cam, stateDir, nil)
 		if err != nil {
 			return nil, "", "", err
 		}
@@ -330,7 +331,7 @@ func gatherPreviewCandidates(ctx context.Context, st *store.Store, cam *config.C
 	return plan.SampleCandidates(), "sample", "", nil
 }
 
-func liveReadObjects(ctx context.Context, cam *config.Camera, stateDir string) (map[uint32]ptp.ObjectInfo, string, error) {
+func liveReadObjects(ctx context.Context, st *store.Store, cam *config.Camera, stateDir string, progressW io.Writer) (map[uint32]ptp.ObjectInfo, string, error) {
 	f, err := manager.AcquireCameraLock(stateDir, cam.Name, false)
 	if err != nil {
 		if errors.Is(err, manager.ErrLockHeld) {
@@ -350,9 +351,16 @@ func liveReadObjects(ctx context.Context, cam *config.Camera, stateDir string) (
 	}
 	defer func() { _ = conn.Close() }()
 	cli := ptp.NewClient(conn)
-	openCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	err = canon.OpenSession(openCtx, cli, canon.SessionOpts{SessionID: 1, RemoteMode: cam.RemoteMode, EventMode: cam.EventMode})
-	cancel()
+
+	dctx, dcancel := context.WithTimeout(ctx, 20*time.Second)
+	dev, err := cli.GetDeviceInfo(dctx)
+	dcancel()
+	if err != nil {
+		return nil, "", err
+	}
+	openCtx, openCancel := context.WithTimeout(ctx, 20*time.Second)
+	err = canon.OpenSession(openCtx, cli, canon.SessionOpts{SessionID: conn.SessionID(), RemoteMode: cam.RemoteMode, EventMode: cam.EventMode})
+	openCancel()
 	if err != nil {
 		return nil, "", err
 	}
@@ -362,42 +370,27 @@ func liveReadObjects(ctx context.Context, cam *config.Camera, stateDir string) (
 		cc()
 	}()
 
-	dctx, dc := context.WithTimeout(ctx, 20*time.Second)
-	dev, err := cli.GetDeviceInfo(dctx)
-	dc()
-	if err != nil {
-		return nil, "", err
-	}
-	sids, err := cli.GetStorageIDs(ctx)
-	if err != nil || len(sids) == 0 {
-		return nil, dev.SerialNumber, fmt.Errorf("GetStorageIDs failed or returned empty list: %w", err)
-	}
-	storageID := sids[0]
-	for _, s := range sids {
-		if s&1 != 0 {
-			storageID = s
-			break
+	var progressed bool
+	progress := func(done, total int) {
+		if progressW == nil {
+			return
 		}
+		progressed = true
+		_, _ = fmt.Fprintf(progressW, "\rEnumerating card metadata: %d/%d files (press Ctrl-C to cancel)   ", done, total)
 	}
-	handles, err := cli.AllObjectHandles(ctx, storageID)
+	objects, stats, err := catalog.Enumerate(ctx, cli, st, catalog.Options{
+		StorageID: 0,
+		Serial:    dev.SerialNumber,
+		DeviceInfo: dev,
+		Progress:  progress,
+	})
+	if progressed {
+		_, _ = fmt.Fprintln(progressW)
+	}
 	if err != nil {
 		return nil, dev.SerialNumber, err
 	}
-	objects := make(map[uint32]ptp.ObjectInfo, len(handles))
-	for _, h := range handles {
-		if err := ctx.Err(); err != nil {
-			return nil, dev.SerialNumber, err
-		}
-		info, gerr := cli.GetObjectInfo(ctx, h)
-		if gerr != nil {
-			if ptpip.IsResponseCode(gerr, ptp.RespInvalidObjectHandle) {
-				continue
-			}
-			return nil, dev.SerialNumber, gerr
-		}
-		objects[h] = *info
-	}
-	return objects, dev.SerialNumber, nil
+	return objects, stats.Serial, nil
 }
 
 // ListOptions configures read-only camera listing.
@@ -407,6 +400,7 @@ type ListOptions struct {
 	Pending    bool
 	Cached     bool
 	JSON       bool
+	ErrOut     io.Writer
 }
 
 // List lists camera media files and their dedup status without writing ledger or files.
@@ -436,7 +430,7 @@ func List(ctx context.Context, opts ListOptions, out io.Writer) error {
 			return err
 		}
 	} else {
-		objects, serial, err = liveReadObjects(ctx, cam, cfg.StateDir)
+		objects, serial, err = liveReadObjects(ctx, st, cam, cfg.StateDir, opts.ErrOut)
 		if err != nil {
 			return err
 		}
