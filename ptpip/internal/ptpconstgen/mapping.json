@@ -1,0 +1,23 @@
+{
+  "entries": [
+    {"macro":"PTP_OC_GetDeviceInfo","go_name":"OpGetDeviceInfo","group":"Op","type":"uint16","source":"libpict"},
+    {"macro":"PTP_OC_OpenSession","go_name":"OpOpenSession","group":"Op","type":"uint16","source":"libpict"},
+    {"macro":"PTP_OC_CloseSession","go_name":"OpCloseSession","group":"Op","type":"uint16","source":"libpict"},
+    {"macro":"PTP_OC_GetStorageIDs","go_name":"OpGetStorageIDs","group":"Op","type":"uint16","source":"libpict"},
+    {"macro":"PTP_OC_GetStorageInfo","go_name":"OpGetStorageInfo","group":"Op","type":"uint16","source":"libpict"},
+    {"macro":"PTP_OC_GetNumObjects","go_name":"OpGetNumObjects","group":"Op","type":"uint16","source":"libpict"},
+    {"macro":"PTP_OC_GetObjectHandles","go_name":"OpGetObjectHandles","group":"Op","type":"uint16","source":"libpict"},
+    {"macro":"PTP_OC_GetObjectInfo","go_name":"OpGetObjectInfo","group":"Op","type":"uint16","source":"libpict"},
+    {"macro":"PTP_OC_GetObject","go_name":"OpGetObject","group":"Op","type":"uint16","source":"libpict"},
+    {"macro":"PTP_OC_DeleteObject","go_name":"OpDeleteObject","group":"Op","type":"uint16","source":"libpict"},
+    {"macro":"PTP_OC_SendObjectInfo","go_name":"OpSendObjectInfo","group":"Op","type":"uint16","source":"libpict"},
+    {"macro":"PTP_OC_SendObject","go_name":"OpSendObject","group":"Op","type":"uint16","source":"libpict"},
+    {"macro":"PTP_OC_InitiateCapture","go_name":"OpInitiateCapture","group":"Op","type":"uint16","source":"libpict"},
+    {"macro":"PTP_OC_GetThumb","go_name":"OpGetThumb","group":"Op","type":"uint16","source":"libpict"},
+    {"macro":"PTP_OC_SetObjectProtection","go_name":"OpSetObjectProtection","group":"Op","type":"uint16","source":"libpict"},
+    {"macro":"PTP_OC_GetDevicePropDesc","go_name":"OpGetDevicePropDesc","group":"Op","type":"uint16","source":"libpict"},
+    {"macro":"PTP_OC_GetDevicePropValue","go_name":"OpGetDevicePropValue","group":"Op","type":"uint16","source":"libpict"},
+    {"macro":"PTP_OC_SetDevicePropValue","go_name":"OpSetDevicePropValue","group":"Op","type":"uint16","source":"libpict"},
+    {"macro":"PTP_OC_ResetDevicePropValue","go_name":"OpResetDevicePropValue","group":"Op","type":"uint16","source":"libpict"}
+  ]
+}

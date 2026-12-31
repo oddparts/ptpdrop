@@ -1,0 +1,9 @@
+{
+  "pairs": [
+    {"primary":"PTP_OC_GetDeviceInfo","secondary":"PTP_OC_GetDeviceInfo","expected":"0x1001"},
+    {"primary":"PTP_OC_OpenSession","secondary":"PTP_OC_OpenSession","expected":"0x1002"},
+    {"primary":"PTP_OC_CloseSession","secondary":"PTP_OC_CloseSession","expected":"0x1003"},
+    {"primary":"PTP_OC_GetObjectInfo","secondary":"PTP_OC_GetObjectInfo","expected":"0x1008"},
+    {"primary":"PTP_OC_GetObject","secondary":"PTP_OC_GetObject","expected":"0x1009"}
+  ]
+}

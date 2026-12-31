@@ -51,6 +51,17 @@ type node struct {
 	hasData bool
 }
 
+// OpResult is the response produced by an OpHook.
+type OpResult struct {
+	Data    []byte
+	RParams []uint32
+	Code    uint16
+	Handled bool
+}
+
+// OpHook observes a complete operation, including its data-out payload.
+type OpHook func(op uint16, params []uint32, dataIn []byte) OpResult
+
 // Simulator is a stateful simulated camera serving PTP/IP.
 type Simulator struct {
 	cfg Config
@@ -59,6 +70,12 @@ type Simulator struct {
 	nodes       map[string]*node // keyed by normalized slash path, folders and files.
 	byHandle    map[uint32]*node
 	transferSet map[uint32]bool
+	thumbs      map[uint32][]byte
+	props       map[uint16][]byte
+	propDescs   map[uint16][]byte
+	onOpData    OpHook
+	pendingInfo *ptp.ObjectInfo
+	pendingH    uint32
 
 	online      atomic.Bool
 	cardPresent atomic.Bool
@@ -118,6 +135,9 @@ func New(cfg Config) *Simulator {
 		transferSet: map[uint32]bool{},
 		conns:       map[netConn]bool{},
 		sessions:    map[uint32]*evSession{},
+		thumbs:      map[uint32][]byte{},
+		props:       map[uint16][]byte{},
+		propDescs:   map[uint16][]byte{},
 		closed:      make(chan struct{}),
 	}
 	s.online.Store(true)
@@ -249,6 +269,34 @@ func (s *Simulator) AddFile(p string, data []byte, capture time.Time) uint32 {
 	s.mu.Unlock()
 	s.broadcastEvent(0x4002, h)
 	return h
+}
+
+// SetOnOpData installs a hook that can handle operations after data-out is read.
+func (s *Simulator) SetOnOpData(h OpHook) {
+	s.mu.Lock()
+	s.onOpData = h
+	s.mu.Unlock()
+}
+
+// SetThumb configures the thumbnail returned for an object handle.
+func (s *Simulator) SetThumb(handle uint32, data []byte) {
+	s.mu.Lock()
+	s.thumbs[handle] = append([]byte(nil), data...)
+	s.mu.Unlock()
+}
+
+// SetRawProp configures raw bytes returned for a device property value.
+func (s *Simulator) SetRawProp(code uint16, value []byte) {
+	s.mu.Lock()
+	s.props[code] = append([]byte(nil), value...)
+	s.mu.Unlock()
+}
+
+// SetRawPropDesc configures raw bytes returned for a device property descriptor.
+func (s *Simulator) SetRawPropDesc(code uint16, desc []byte) {
+	s.mu.Lock()
+	s.propDescs[code] = append([]byte(nil), desc...)
+	s.mu.Unlock()
 }
 
 // SetProtection marks an object handle's protection status on the simulated camera.
@@ -428,8 +476,11 @@ func (s *Simulator) deviceInfo() *ptp.DeviceInfo {
 	sort.Slice(imageFormats, func(i, j int) bool { return imageFormats[i] < imageFormats[j] })
 	ops := []uint16{
 		ptp.OpGetDeviceInfo, ptp.OpOpenSession, ptp.OpCloseSession, ptp.OpGetStorageIDs,
-		ptp.OpGetObjectHandles, ptp.OpGetObjectInfo, ptp.OpGetObject, ptp.OpGetPartialObject,
-		0x9114, 0x9115,
+		ptp.OpGetStorageInfo, ptp.OpGetNumObjects, ptp.OpGetObjectHandles, ptp.OpGetObjectInfo,
+		ptp.OpGetObject, ptp.OpGetPartialObject, ptp.OpGetThumb, ptp.OpDeleteObject,
+		ptp.OpSendObjectInfo, ptp.OpSendObject, ptp.OpInitiateCapture, ptp.OpSetObjectProtection,
+		ptp.OpGetDevicePropDesc, ptp.OpGetDevicePropValue, ptp.OpSetDevicePropValue,
+		ptp.OpResetDevicePropValue, 0x9114, 0x9115,
 	}
 	if s.cfg.BatchInfoSupport {
 		ops = append(ops, opEOSGetObjectInfoEx)

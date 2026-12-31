@@ -1,0 +1,20 @@
+{
+  "sources": [
+    {
+      "name": "libpict",
+      "commit": "c6a02bcff6e2283783695eb6e5cdf9e6201bcf3d",
+      "url": "https://raw.githubusercontent.com/petabyt/libpict/c6a02bcff6e2283783695eb6e5cdf9e6201bcf3d/src/ptp.h",
+      "sha256": "515732a1b0d0bb637a968d060dc372d435c0ea0c7341ce4e3f61f126e44c6433",
+      "license": "Apache-2.0",
+      "mode": "generate",
+      "spdx_file": "LICENSES/Apache-2.0.txt"
+    },
+    {
+      "name": "wireshark",
+      "url": "https://gitlab.com/wireshark/wireshark/-/raw/<operator-pinned-commit>/epan/dissectors/packet-ptpip.h",
+      "license": "GPL-2.0-or-later",
+      "mode": "ephemeral-crosscheck",
+      "pin_policy": "operator-supplied-local-path-or-CI-pin"
+    }
+  ]
+}
