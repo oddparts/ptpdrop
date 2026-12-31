@@ -3,6 +3,7 @@ package ptpsim
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"sort"
@@ -247,7 +248,8 @@ func (s *Simulator) eventLoop(nc net.Conn, wc io.Writer) {
 	}
 }
 
-func (s *Simulator) broadcastEvent(code uint16, param uint32) {
+// EmitEvent sends an event to every connected event channel.
+func (s *Simulator) EmitEvent(code uint16, txID uint32, params ...uint32) {
 	s.sessionsMu.Lock()
 	list := make([]*evSession, 0, len(s.sessions))
 	for _, sess := range s.sessions {
@@ -257,11 +259,15 @@ func (s *Simulator) broadcastEvent(code uint16, param uint32) {
 	for _, sess := range list {
 		sess.mu.Lock()
 		if sess.ev != nil {
-			evData := wire.EncodeEvent(code, 0xFFFFFFFF, []uint32{param})
+			evData := wire.EncodeEvent(code, txID, params)
 			_ = wire.WritePacket(sess.ev, wire.PktEvent, evData)
 		}
 		sess.mu.Unlock()
 	}
+}
+
+func (s *Simulator) broadcastEvent(code uint16, param uint32) {
+	s.EmitEvent(code, 0, param)
 }
 
 func respond(w io.Writer, txID uint32, code uint16, rparams []uint32, data []byte) error {
@@ -309,18 +315,32 @@ func (s *Simulator) commandLoop(conn net.Conn, wc io.Writer, sid uint32) error {
 		if err != nil {
 			return err
 		}
+		var dataIn []byte
 		if phase == wire.PhaseDataOut {
-			// Drain StartData and Data/EndData frames before handling operation.
+			// Consume every data frame before handling the operation to preserve framing.
 			for {
-				dpt, _, rerr := wire.ReadPacket(conn, 0)
+				dpt, db, rerr := wire.ReadPacket(conn, 0)
 				if rerr != nil {
 					return rerr
 				}
-				if dpt == wire.PktEndData {
-					break
+				switch dpt {
+				case wire.PktStartData:
+					if _, _, rerr = wire.DecodeStartData(db); rerr != nil {
+						return rerr
+					}
+				case wire.PktData, wire.PktEndData:
+					_, payload, derr := wire.DecodeDataPacket(db)
+					if derr != nil {
+						return derr
+					}
+					dataIn = append(dataIn, payload...)
+					if dpt == wire.PktEndData {
+						goto dataRead
+					}
 				}
 			}
 		}
+	dataRead:
 
 		if s.OnOp != nil {
 			code, drop := s.OnOp(op, params)
@@ -329,6 +349,22 @@ func (s *Simulator) commandLoop(conn net.Conn, wc io.Writer, sid uint32) error {
 			}
 			if code != 0 {
 				if err := wire.WritePacket(wc, wire.PktOperationResponse, wire.EncodeOpResponse(code, txID, nil)); err != nil {
+					return err
+				}
+				continue
+			}
+		}
+
+		s.mu.RLock()
+		hook := s.onOpData
+		s.mu.RUnlock()
+		if hook != nil {
+			result := hook(op, append([]uint32(nil), params...), append([]byte(nil), dataIn...))
+			if result.Handled {
+				if result.Code == 0 {
+					result.Code = ptp.RespOK
+				}
+				if err := respond(wc, txID, result.Code, result.RParams, result.Data); err != nil {
 					return err
 				}
 				continue
@@ -357,14 +393,14 @@ func (s *Simulator) commandLoop(conn net.Conn, wc io.Writer, sid uint32) error {
 				}
 				continue
 			}
-			if err := s.handleObjectOp(conn, wc, op, txID, params); err != nil {
+			if err := s.handleObjectOp(conn, wc, op, txID, params, dataIn); err != nil {
 				return err
 			}
 		}
 	}
 }
 
-func (s *Simulator) handleObjectOp(conn net.Conn, wc io.Writer, op uint16, txID uint32, params []uint32) error {
+func (s *Simulator) handleObjectOp(conn net.Conn, wc io.Writer, op uint16, txID uint32, params []uint32, dataIn []byte) error {
 	paramAt := func(i int) uint32 {
 		if i < len(params) {
 			return params[i]
@@ -378,13 +414,12 @@ func (s *Simulator) handleObjectOp(conn net.Conn, wc io.Writer, op uint16, txID 
 			MaxCapacityBytes: 64 << 30, FreeSpaceBytes: 32 << 30, FreeSpaceInImages: 10000,
 		}))
 	case ptp.OpGetNumObjects:
-		s.mu.RLock()
-		cnt := 0
-		for _, n := range s.nodes {
-			if !n.folder {
-				cnt++
-			}
+		storageID, format, parent := paramAt(0), uint32(0), uint32(0)
+		if len(params) >= 3 {
+			format, parent = params[1], params[2]
 		}
+		s.mu.RLock()
+		cnt := len(s.handlesLocked(storageID, format, parent))
 		s.mu.RUnlock()
 		return respond(wc, txID, ptp.RespOK, []uint32{uint32(cnt)}, nil)
 	case ptp.OpGetStorageIDs:
@@ -400,6 +435,127 @@ func (s *Simulator) handleObjectOp(conn net.Conn, wc io.Writer, op uint16, txID 
 		ids := s.handlesLocked(paramAt(0), paramAt(1), paramAt(2))
 		s.mu.RUnlock()
 		return respond(wc, txID, ptp.RespOK, nil, packU32List(ids))
+	case ptp.OpGetThumb:
+		h := paramAt(0)
+		s.mu.RLock()
+		thumb, ok := s.thumbs[h]
+		thumb = append([]byte(nil), thumb...)
+		s.mu.RUnlock()
+		if !ok {
+			return wire.WritePacket(wc, wire.PktOperationResponse, wire.EncodeOpResponse(ptp.RespNoThumbnailPresent, txID, nil))
+		}
+		return respond(wc, txID, ptp.RespOK, nil, thumb)
+	case ptp.OpDeleteObject:
+		h := paramAt(0)
+		s.mu.Lock()
+		n, ok := s.byHandle[h]
+		if ok && n.prot != ptp.ProtectionNone {
+			s.mu.Unlock()
+			return wire.WritePacket(wc, wire.PktOperationResponse, wire.EncodeOpResponse(ptp.RespObjectWriteProtected, txID, nil))
+		}
+		if ok {
+			delete(s.byHandle, h)
+			delete(s.nodes, n.path)
+			delete(s.thumbs, h)
+		}
+		s.mu.Unlock()
+		if !ok {
+			return wire.WritePacket(wc, wire.PktOperationResponse, wire.EncodeOpResponse(ptp.RespInvalidObjectHandle, txID, nil))
+		}
+		return respond(wc, txID, ptp.RespOK, nil, nil)
+	case ptp.OpSetObjectProtection:
+		s.mu.Lock()
+		n, ok := s.byHandle[paramAt(0)]
+		if ok {
+			n.prot = uint16(paramAt(1))
+		}
+		s.mu.Unlock()
+		if !ok {
+			return wire.WritePacket(wc, wire.PktOperationResponse, wire.EncodeOpResponse(ptp.RespInvalidObjectHandle, txID, nil))
+		}
+		return respond(wc, txID, ptp.RespOK, nil, nil)
+	case ptp.OpSendObjectInfo:
+		info, err := ptp.ParseObjectInfo(dataIn)
+		if err != nil {
+			return wire.WritePacket(wc, wire.PktOperationResponse, wire.EncodeOpResponse(ptp.RespInvalidObjectFormatCode, txID, nil))
+		}
+		name := info.Filename
+		if name == "" {
+			name = "UPLOAD.BIN"
+		}
+		s.mu.Lock()
+		h := s.uniqueHandleLocked(handleForPath("upload:"+name), name)
+		if _, exists := s.byHandle[h]; exists {
+			h++
+		}
+		n := &node{handle: h, path: name, name: name, size: info.Size, mtime: time.Now(), prot: info.ProtectionStatus}
+		s.nodes[n.path] = n
+		s.byHandle[h] = n
+		s.pendingInfo = info
+		s.pendingH = h
+		s.mu.Unlock()
+		return respond(wc, txID, ptp.RespOK, []uint32{0x00010001, info.Parent, h}, nil)
+	case ptp.OpSendObject:
+		s.mu.Lock()
+		h := s.pendingH
+		n, ok := s.byHandle[h]
+		if ok {
+			n.data = append([]byte(nil), dataIn...)
+			n.hasData = true
+			n.size = uint64(len(dataIn))
+		}
+		s.pendingH = 0
+		s.pendingInfo = nil
+		s.mu.Unlock()
+		if !ok {
+			return wire.WritePacket(wc, wire.PktOperationResponse, wire.EncodeOpResponse(ptp.RespNoValidObjectInfo, txID, nil))
+		}
+		return respond(wc, txID, ptp.RespOK, nil, nil)
+	case ptp.OpInitiateCapture:
+		s.mu.Lock()
+		name := "CAPTURE.JPG"
+		for i := 1; ; i++ {
+			candidate := name
+			if i > 1 {
+				candidate = fmt.Sprintf("CAPTURE_%03d.JPG", i)
+			}
+			if _, exists := s.nodes[candidate]; !exists {
+				name = candidate
+				break
+			}
+		}
+		h := s.addFileLocked(name, []byte{}, nil, time.Now(), 0)
+		s.mu.Unlock()
+		return respond(wc, txID, ptp.RespOK, []uint32{h}, nil)
+	case ptp.OpGetDevicePropDesc, ptp.OpGetDevicePropValue:
+		code := uint16(paramAt(0))
+		s.mu.RLock()
+		var value []byte
+		var ok bool
+		if op == ptp.OpGetDevicePropDesc {
+			value, ok = s.propDescs[code]
+		} else {
+			value, ok = s.props[code]
+		}
+		value = append([]byte(nil), value...)
+		s.mu.RUnlock()
+		if !ok {
+			return wire.WritePacket(wc, wire.PktOperationResponse, wire.EncodeOpResponse(ptp.RespDevicePropNotSupported, txID, nil))
+		}
+		return respond(wc, txID, ptp.RespOK, nil, value)
+	case ptp.OpSetDevicePropValue:
+		code := uint16(paramAt(0))
+		s.mu.Lock()
+		_, knownValue := s.props[code]
+		_, knownDesc := s.propDescs[code]
+		if knownValue || knownDesc {
+			s.props[code] = append([]byte(nil), dataIn...)
+		}
+		s.mu.Unlock()
+		if !knownValue && !knownDesc {
+			return wire.WritePacket(wc, wire.PktOperationResponse, wire.EncodeOpResponse(ptp.RespDevicePropNotSupported, txID, nil))
+		}
+		return respond(wc, txID, ptp.RespOK, nil, nil)
 	case ptp.OpGetObjectInfo:
 		h := paramAt(0)
 		s.mu.RLock()
@@ -507,6 +663,15 @@ func (s *Simulator) handleObjectOp(conn net.Conn, wc io.Writer, op uint16, txID 
 			}
 		}
 		return s.sendTransfer(conn, wc, txID, payload)
+	case ptp.OpResetDevicePropValue:
+		code := uint16(paramAt(0))
+		s.mu.RLock()
+		_, ok := s.props[code]
+		s.mu.RUnlock()
+		if !ok && paramAt(0) != ptp.ResetAllDeviceProps {
+			return wire.WritePacket(wc, wire.PktOperationResponse, wire.EncodeOpResponse(ptp.RespDevicePropNotSupported, txID, nil))
+		}
+		return respond(wc, txID, ptp.RespOK, nil, nil)
 	case 0x9114, 0x9115:
 		return respond(wc, txID, ptp.RespOK, nil, nil)
 	default:
