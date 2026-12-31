@@ -11,8 +11,9 @@ fi
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 for a in "${archives[@]}"; do
-  tar -tzf "$a" | grep -qx 'ptpdrop'
-  tar -tzf "$a" | grep -qx 'LICENSE'
+  tar -tzf "$a" > "$work/list.txt"
+  grep -qx 'ptpdrop' "$work/list.txt"
+  grep -qx 'LICENSE' "$work/list.txt"
   mkdir -p "$work/x"
   tar -xzf "$a" -C "$work/x"
   go version -m "$work/x/ptpdrop" >/dev/null
