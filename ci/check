@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+export GOMODCACHE=/opt/gomod GOPROXY=off GOSUMDB=off CGO_ENABLED=1
+export GOCACHE=/tmp/gocache GOLANGCI_LINT_CACHE=/tmp/glc
+export GOMAXPROCS="${CI_CPUS:-2}"
+mkdir -p "$GOCACHE" "$GOLANGCI_LINT_CACHE"
+
+gofmt_out=$(gofmt -l cmd internal ptpip test)
+if [ -n "$gofmt_out" ]; then
+  echo "gofmt needed on:" >&2
+  echo "$gofmt_out" >&2
+  exit 1
+fi
+
+cd ptpip
+test -z "$(go list -m all | tail -n +2)"
+go vet -p 2 ./...
+go test -p 2 -parallel=2 -race -count=1 -timeout 240s ./...
+golangci-lint run --timeout 5m --config ../.golangci.yml ./...
+cd ..
+
+go vet -p 2 ./...
+go test -p 2 -parallel=2 -race -count=1 -timeout 300s ./internal/... ./cmd/...
+golangci-lint run --timeout 5m --config .golangci.yml ./...
+
+go build -p 2 -o /tmp/ptpdrop-test-bin ./cmd/ptpdrop
+PTPDROP_TEST_BIN=/tmp/ptpdrop-test-bin go test -p 2 -parallel=2 -race -count=1 -timeout 300s ./test/...

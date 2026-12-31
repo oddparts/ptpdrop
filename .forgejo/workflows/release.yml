@@ -1,0 +1,11 @@
+name: release
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+jobs:
+  release:
+    uses: you-had-one-job/betterci/.forgejo/workflows/betterci-release.yml@v1
+    with:
+      targets: '["linux"]'
+    secrets: inherit

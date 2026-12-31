@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+export GOMODCACHE=/opt/gomod GOPROXY=off GOSUMDB=off CGO_ENABLED=0 GOMAXPROCS="${CI_CPUS:-2}"
+ver="${GITHUB_REF_NAME:-dev}"
+
+for arch in amd64 arm64; do
+  stage="$(mktemp -d)"
+  trap 'rm -rf "$stage"' EXIT
+  GOOS=linux GOARCH="$arch" go build -p 2 -trimpath -ldflags="-s -w -X main.version=${ver}" \
+    -o "$stage/ptpdrop" ./cmd/ptpdrop
+  chmod 0755 "$stage/ptpdrop"
+  cp LICENSE "$stage/LICENSE"
+  tar -C "$stage" -czf "$CI_DIST/ptpdrop-${ver}-linux-${arch}.tar.gz" ptpdrop LICENSE
+  rm -rf "$stage"
+done

@@ -1,0 +1,18 @@
+image = "ci/Containerfile"
+inputs = ["go.mod", "go.sum", "test/images"]
+timeout = 900
+cpus = "2"
+memory = "4g"
+capabilities = []
+
+[hooks]
+check = "bash ci/check"
+
+[targets.oracle]
+check = "bash ci/check-oracle"
+timeout = 1200
+capabilities = ["NET_RAW"]
+
+[release]
+build = "bash ci/release-build"
+verify = "bash ci/release-verify"

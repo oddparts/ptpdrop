@@ -12,23 +12,21 @@ non-standard-library dependencies — including its tests and examples.
 | Package | What it provides |
 | --- | --- |
 | `oddparts.dev/ptpdrop/ptpip` | CIPA DC-X005 PTP/IP initiator transport over two TCP sockets (`Dial`, `Conn`). Operations via `Exec`, `ExecBytes` and streaming `ExecStream`; protocol cancellation via `CancelTransaction`; PTP events on `Events()`. |
-| `oddparts.dev/ptpdrop/ptpip/ptp` | ISO 15740 datasets (`DeviceInfo`, `StorageInfo`, `ObjectInfo`, parse/marshal helpers) and `Client` covering all 28 PIMA 15740 Table 18 operations (including `InitiateOpenCapture` and `TerminateOpenCapture` — `InitiateOpenCapture` returns the transaction ID to pass to `TerminateOpenCapture`) plus an `Execute(ctx, op, params, dataOut)` escape hatch for arbitrary opcodes. Built on the single-method `ptp.Transporter` interface, so the same client code runs over USB or IP. |
-| `oddparts.dev/ptpdrop/ptpip/canon` | Canon EOS vendor opcodes, airnef pairing defaults (`DefaultGUID`, `DefaultFriendlyName = "airnef"`), `OpenSession` with Canon remote/event mode flags, `SetClock`, SSDP camera discovery (`Discover`) and UPnP host advertisement (`Advertise`). |
-| `oddparts.dev/ptpdrop/ptpip/ptpusb` | PIMA 15740 USB transport. On Linux `OpenUSB` claims the Still Image interface from a sysfs directory via usbfs async URBs; on any platform `Open` accepts a pluggable `Device` implementation. Implements `ptp.Transporter` and PIMA `CancelTransaction`/`DeviceReset`. |
-| `oddparts.dev/ptpdrop/ptpip/ptpsim` | In-process PTP/IP camera simulator (`ptpsim.New`, `Start`, `AddFile`, `SetBusy`, pairing filters) useful in downstream integration tests. |
+| `oddparts.dev/ptpdrop/ptpip/ptp` | ISO 15740 datasets and all Table 18 operations over `ptp.Transporter` (`Execute` escape hatch for vendor ops). Adds `DevicePropDesc` and DTS `Value` codecs, typed `GetProp`/`SetProp`/`GetPropAs`/`SetPropChecked` and `WatchProperty`, strict checked marshalers, writer-level `DownloadObject` and streaming `UploadObject`, `EventHub` fan-out, thread-safe `ObjectCache`, `Session`/`Storage` lifecycle wrappers with explicit `Reconnect`, and `CaptureOnce`/`OpenCapture` capture helpers. |
+| `oddparts.dev/ptpdrop/ptpip/canon` | Canon vendor extensions: EOS `GetObjectInfoEx` (`0x9109`) batch codec, `BatchProvider` for `ptpcat`, connection `Profile` preambles (airnef-compatible zero-state-change default), shared `SessionContext` with `.EOS()` and `.PowerShot()` handles on one client, airnef pairing defaults (`DefaultGUID`, `DefaultFriendlyName = "airnef"`), `OpenSession`, `SetClock`, SSDP discovery (`Discover`) and UPnP advertisement (`Advertise`). |
+| `oddparts.dev/ptpdrop/ptpip/ptpcat` | Public card metadata enumerator (`Enumerate`) with ground-truth handle completeness, optional injected `BatchProvider` and `CacheStore` interfaces, and `Entry` paths with handles. |
+| `oddparts.dev/ptpdrop/ptpip/ptpfs` | Read-only `io/fs.FS` adapter (`fs.FS`, `fs.ReadDirFS`, `fs.StatFS`, `fs.ReadFileFS`) over camera storage with bounded-memory partial-object reads and `Invalidate`. |
+| `oddparts.dev/ptpdrop/ptpip/ptpdl` | Atomic file download helper (`DownloadToFile`) writing to a temp file, syncing, and renaming into place only on verified success. |
+| `oddparts.dev/ptpdrop/ptpip/ptpusb` | PIMA 15740 USB transport. On Linux `OpenUSB` claims the Still Image interface via usbfs async URBs; `ListUSBDevices` enumerates PTP interfaces from sysfs without libusb; `ExecReader` streams Data-Out uploads in bounded memory. Also `Open` over any pluggable `Device`. |
+| `oddparts.dev/ptpdrop/ptpip/ptpsim` | In-process PTP/IP camera simulator (`ptpsim.New`, `Start`, `AddFile`, `SetBusy`) with `SetOnOpData` vendor-op hook, variadic `EmitEvent`, thumbnails, protection-aware delete, uploads, raw property tables and optional `0x9109` batch support (`BatchInfoSupport: true`). |
 
 ## Getting the module into another project
 
-### Works today: local `replace` directive
+### Local `replace` directive (always works)
 
-The source repository is currently private on Forgejo (`oddparts/ptpdrop`), and
-`oddparts.dev` only serves `go-import` metadata for public mapped projects. As a
-result, `https://oddparts.dev/ptpdrop?go-get=1` returns **404** today and
-`go get oddparts.dev/ptpdrop/ptpip` cannot work yet.
-
-On a machine with a checkout of this repository (for example `/abs/path/to/ptpdrop`,
-or `../ptpdrop` relative to your project), add a `replace` to your consumer
-`go.mod`:
+With a local checkout of this repository (cloned from the public mirror
+`https://github.com/oddparts/ptpdrop.git`, for example at `/abs/path/to/ptpdrop`),
+add a `replace` to your consumer `go.mod`:
 
 ```go
 require oddparts.dev/ptpdrop/ptpip v0.0.0
@@ -64,19 +62,16 @@ module, releases are tagged `ptpip/vX.Y.Z`:
 go get oddparts.dev/ptpdrop/ptpip@ptpip/v0.1.0
 ```
 
-If you instead serve a `go-import` meta tag for a **private Forgejo** repository
-pointing at Forgejo's git URL and mirror that git URL over SSH, consumers need both
-`GOPRIVATE` (to bypass the public module proxy and checksum database) and a matching
-`git config` rewrite whose `insteadOf` prefix matches the git URL in the meta tag:
+Once the mirror and meta tag are live and a `ptpip/vX.Y.Z` tag is mirrored to the
+public repository, standard `go get` works through the default public module proxy
+and checksum database with no `GOPRIVATE` or git URL rewrite:
 
 ```sh
-export GOPRIVATE=oddparts.dev/ptpdrop
-# Example only when the meta tag's git URL is https://github.com/oddparts/ptpdrop.git:
-git config --global url."ssh://git@github.com/".insteadOf "https://github.com/"
+go get oddparts.dev/ptpdrop/ptpip@ptpip/v0.1.0
 ```
 
-Without a working vanity meta tag, `GOPRIVATE` alone is not enough — stick to the
-local `replace` directive above.
+Until then, clone the public repository (`https://github.com/oddparts/ptpdrop.git`)
+and use the local `replace` directive above.
 
 ## Examples
 

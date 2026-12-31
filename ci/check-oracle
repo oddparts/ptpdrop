@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+export GOMODCACHE=/opt/gomod GOPROXY=off GOSUMDB=off CGO_ENABLED=1
+export GOCACHE=/tmp/gocache-oracle GOMAXPROCS="${CI_CPUS:-2}"
+mkdir -p "$GOCACHE"
+
+go build -p 2 -o /tmp/fake-camera ./cmd/fake-camera
+go build -p 2 -o /tmp/ptpdrop ./cmd/ptpdrop
+
+PTPDROP_CROSS_ORACLE=1 \
+PTPDROP_FAKE_CAMERA_BIN=/tmp/fake-camera \
+PTPDROP_TEST_BIN=/tmp/ptpdrop \
+PTPDROP_AIRNEF_DIR=/opt/airnef \
+go test -p 2 -parallel=1 -race -count=1 -v -timeout 6m -run TestCrossOracle ./test/...

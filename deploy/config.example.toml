@@ -4,7 +4,7 @@
 state_dir = "/state"
 
 [web]
-# Quadlet uses Network=host so an external web app / reverse proxy on server reaches this directly.
+# Quadlet uses Network=host so an external web app / reverse proxy on the server reaches this directly.
 listen = "127.0.0.1:8787"
 base_path = ""                  # optional subpath prefix (e.g. "/ptpdrop") if proxied under a subpath
 

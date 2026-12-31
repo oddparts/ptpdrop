@@ -1,0 +1,12 @@
+name: check
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+jobs:
+  linux:
+    uses: you-had-one-job/betterci/.forgejo/workflows/betterci-check-linux.yml@v1
+    secrets: inherit
+  denylist:
+    uses: you-had-one-job/betterci/.forgejo/workflows/betterci-check-denylist.yml@v1
+    secrets: inherit
