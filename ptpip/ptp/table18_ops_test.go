@@ -310,21 +310,25 @@ func TestInitiateOpenCapture(t *testing.T) {
 		t.Fatalf("InitiateOpenCapture params = %v", got.params)
 	}
 
-	// Transports without TransactionTracker return a descriptive error after Exec.
+	// Transports without TransactionTracker must not start physical capture.
 	plain := &mockTransporter{}
 	cliPlain := NewClient(plain)
 	txID, err = cliPlain.InitiateOpenCapture(ctx, 0, 0)
 	if err == nil || txID != 0 || !strings.Contains(err.Error(), "TransactionTracker") {
 		t.Fatalf("InitiateOpenCapture without TransactionTracker = (%#x, %v)", txID, err)
 	}
-	if got := plain.lastCall(t); got.op != 0x101C {
-		t.Fatalf("expected InitiateOpenCapture Exec on plain transport, got %+v", got)
+	if len(plain.calls) != 0 {
+		t.Fatalf("unexpected InitiateOpenCapture Exec on plain transport: %+v", plain.calls)
 	}
 
-	// Non-OK response propagates the response error without requiring TransactionTracker.
-	plain.err = &ptpip.ResponseError{Op: OpInitiateOpenCapture, Code: RespDeviceBusy}
-	txID, err = cliPlain.InitiateOpenCapture(ctx, 0, 0)
+	// Non-OK response still propagates when the transport supports tracking.
+	busy := &trackingTransporter{}
+	busy.err = &ptpip.ResponseError{Op: OpInitiateOpenCapture, Code: RespDeviceBusy}
+	txID, err = NewClient(busy).InitiateOpenCapture(ctx, 0, 0)
 	if txID != 0 || !ptpip.IsResponseCode(err, RespDeviceBusy) {
 		t.Fatalf("InitiateOpenCapture DeviceBusy = (%#x, %v)", txID, err)
+	}
+	if got := busy.lastCall(t); got.op != OpInitiateOpenCapture {
+		t.Fatalf("missing InitiateOpenCapture Exec on tracking transport: %+v", got)
 	}
 }

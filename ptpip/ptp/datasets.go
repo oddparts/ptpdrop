@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 	"unicode/utf16"
@@ -187,12 +188,26 @@ func encodeCountedUTF16(s string) []byte {
 	if len(u) > 253 {
 		u = u[:253]
 	}
+	return encodeUTF16Units(u)
+}
+
+func encodeUTF16Units(u []uint16) []byte {
 	out := make([]byte, 1+(len(u)+1)*2)
 	out[0] = byte(len(u) + 1)
 	for i, v := range u {
 		binary.LittleEndian.PutUint16(out[1+i*2:3+i*2], v)
 	}
 	return out
+}
+
+// EncodeCountedUTF16 encodes a PIMA STR without truncating UTF-16 code units.
+// NumChars includes the terminator, allowing up to 254 code units of content.
+func EncodeCountedUTF16(s string) ([]byte, error) {
+	u := utf16.Encode([]rune(s))
+	if len(u) > 254 {
+		return nil, fmt.Errorf("ptp: string has %d UTF-16 code units (max 254)", len(u))
+	}
+	return encodeUTF16Units(u), nil
 }
 
 func decodeCountedUTF16(b []byte) (string, int, error) {
@@ -345,24 +360,66 @@ func ParseDeviceInfo(b []byte) (*DeviceInfo, error) {
 }
 
 // MarshalDeviceInfo encodes a DeviceInfo dataset (FunctionalMode set to 0).
-// MarshalDeviceInfo encodes a DeviceInfo dataset (FunctionalMode set to 0).
+// Unlike MarshalDeviceInfoChecked, it truncates overlong strings for compatibility.
 func MarshalDeviceInfo(d *DeviceInfo) []byte {
+	return marshalDeviceInfo(d, encodeCountedUTF16)
+}
+
+func marshalDeviceInfo(d *DeviceInfo, encode func(string) []byte) []byte {
 	out := make([]byte, 0, 128)
 	out = binary.LittleEndian.AppendUint16(out, d.StandardVersion)
 	out = binary.LittleEndian.AppendUint32(out, d.VendorExtensionID)
 	out = binary.LittleEndian.AppendUint16(out, d.VendorExtensionVersion)
-	out = append(out, encodeCountedUTF16(d.VendorExtensionDesc)...)
+	out = append(out, encode(d.VendorExtensionDesc)...)
 	out = append(out, 0, 0) // FunctionalMode.
 	out = append(out, encodeU16List(d.OperationsSupported)...)
 	out = append(out, encodeU16List(d.EventsSupported)...)
 	out = append(out, encodeU16List(d.DevicePropertiesSupported)...)
 	out = append(out, encodeU16List(d.CaptureFormatsSupported)...)
 	out = append(out, encodeU16List(d.ImageFormatsSupported)...)
-	out = append(out, encodeCountedUTF16(d.Manufacturer)...)
-	out = append(out, encodeCountedUTF16(d.Model)...)
-	out = append(out, encodeCountedUTF16(d.DeviceVersion)...)
-	out = append(out, encodeCountedUTF16(d.SerialNumber)...)
+	out = append(out, encode(d.Manufacturer)...)
+	out = append(out, encode(d.Model)...)
+	out = append(out, encode(d.DeviceVersion)...)
+	out = append(out, encode(d.SerialNumber)...)
 	return out
+}
+
+// MarshalDeviceInfoChecked encodes a DeviceInfo without silent string truncation.
+func MarshalDeviceInfoChecked(d *DeviceInfo) ([]byte, error) {
+	if d == nil {
+		return nil, fmt.Errorf("ptp: nil DeviceInfo")
+	}
+	for _, field := range []struct{ name, value string }{
+		{"VendorExtensionDesc", d.VendorExtensionDesc},
+		{"Manufacturer", d.Manufacturer},
+		{"Model", d.Model},
+		{"DeviceVersion", d.DeviceVersion},
+		{"SerialNumber", d.SerialNumber},
+	} {
+		if _, err := EncodeCountedUTF16(field.value); err != nil {
+			return nil, fmt.Errorf("DeviceInfo.%s: %w", field.name, err)
+		}
+	}
+	for _, field := range []struct {
+		name string
+		list []uint16
+	}{
+		{"OperationsSupported", d.OperationsSupported},
+		{"EventsSupported", d.EventsSupported},
+		{"DevicePropertiesSupported", d.DevicePropertiesSupported},
+		{"CaptureFormatsSupported", d.CaptureFormatsSupported},
+		{"ImageFormatsSupported", d.ImageFormatsSupported},
+	} {
+		if uint64(len(field.list)) > math.MaxUint32 {
+			return nil, fmt.Errorf("ptp: DeviceInfo.%s count exceeds uint32", field.name)
+		}
+	}
+	return marshalDeviceInfo(d, checkedStringBytes), nil
+}
+
+func checkedStringBytes(s string) []byte {
+	b, _ := EncodeCountedUTF16(s) // Callers validate all fields first.
+	return b
 }
 
 // ParseObjectInfo decodes an ObjectInfo dataset.
@@ -410,8 +467,13 @@ func ParseObjectInfo(b []byte) (*ObjectInfo, error) {
 	return o, nil
 }
 
-// MarshalObjectInfo encodes an ObjectInfo dataset.
+// MarshalObjectInfo encodes an ObjectInfo dataset, truncating overlong strings
+// and uint64 sizes for compatibility. Use MarshalObjectInfoChecked to reject loss.
 func MarshalObjectInfo(o *ObjectInfo) []byte {
+	return marshalObjectInfo(o, encodeCountedUTF16)
+}
+
+func marshalObjectInfo(o *ObjectInfo, encode func(string) []byte) []byte {
 	out := make([]byte, 0, 128)
 	out = binary.LittleEndian.AppendUint32(out, o.StorageID)
 	out = binary.LittleEndian.AppendUint16(out, o.Format)
@@ -428,11 +490,32 @@ func MarshalObjectInfo(o *ObjectInfo) []byte {
 	out = binary.LittleEndian.AppendUint16(out, o.AssociationType)
 	out = binary.LittleEndian.AppendUint32(out, o.AssociationDesc)
 	out = binary.LittleEndian.AppendUint32(out, o.SequenceNumber)
-	out = append(out, encodeCountedUTF16(o.Filename)...)
-	out = append(out, encodeCountedUTF16(o.CaptureDateRaw)...)
-	out = append(out, encodeCountedUTF16(o.ModificationDateRaw)...)
-	out = append(out, encodeCountedUTF16(o.Keywords)...)
+	out = append(out, encode(o.Filename)...)
+	out = append(out, encode(o.CaptureDateRaw)...)
+	out = append(out, encode(o.ModificationDateRaw)...)
+	out = append(out, encode(o.Keywords)...)
 	return out
+}
+
+// MarshalObjectInfoChecked encodes an ObjectInfo, rejecting loss of size or strings.
+func MarshalObjectInfoChecked(o *ObjectInfo) ([]byte, error) {
+	if o == nil {
+		return nil, fmt.Errorf("ptp: nil ObjectInfo")
+	}
+	if o.Size > math.MaxUint32 {
+		return nil, fmt.Errorf("ptp: ObjectInfo.Size %d exceeds uint32 wire field", o.Size)
+	}
+	for _, field := range []struct{ name, value string }{
+		{"Filename", o.Filename},
+		{"CaptureDateRaw", o.CaptureDateRaw},
+		{"ModificationDateRaw", o.ModificationDateRaw},
+		{"Keywords", o.Keywords},
+	} {
+		if _, err := EncodeCountedUTF16(field.value); err != nil {
+			return nil, fmt.Errorf("ObjectInfo.%s: %w", field.name, err)
+		}
+	}
+	return marshalObjectInfo(o, checkedStringBytes), nil
 }
 
 // StorageInfo describes a storage card's capacities (ISO 15740 StorageInfo dataset).

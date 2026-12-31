@@ -334,7 +334,7 @@ func (c *Conn) DroppedEvents() uint64 {
 }
 
 // LastTransactionID returns the TransactionID allocated by the most recent Exec or
-// ExecStream call (0 before any operation has started). Use it to pair asynchronous
+// ExecStream call (0 before any operation or immediately after OpenSession). Use it to pair asynchronous
 // operations such as InitiateOpenCapture with their transaction-dependent completion.
 func (c *Conn) LastTransactionID() uint32 {
 	return c.lastTxID.Load()
@@ -457,7 +457,7 @@ func (c *Conn) Exec(ctx context.Context, op uint16, params []uint32, dataOut []b
 		dst = io.Discard
 	}
 
-	txID := c.nextTxID()
+	txID := c.operationTxID(op)
 	setOpDeadlines, wrapWriteErr, done := c.setupOpIO(ctx, op)
 	defer done()
 
@@ -496,7 +496,12 @@ func (c *Conn) Exec(ctx context.Context, op uint16, params []uint32, dataOut []b
 		return nil, writeErr
 	}
 
-	return c.readOpResponse(ctx, op, txID, dst, setOpDeadlines)
+	rparams, err := c.readOpResponse(ctx, op, txID, dst, setOpDeadlines)
+	if op == 0x1002 && err == nil {
+		c.txCounter.Store(0)
+		c.lastTxID.Store(0)
+	}
+	return rparams, err
 }
 
 // ExecStream performs one PTP operation whose Data-Out phase is streamed from dataOut in
@@ -522,7 +527,7 @@ func (c *Conn) ExecStream(ctx context.Context, op uint16, params []uint32, dataO
 		dst = io.Discard
 	}
 
-	txID := c.nextTxID()
+	txID := c.operationTxID(op)
 	setOpDeadlines, wrapWriteErr, done := c.setupOpIO(ctx, op)
 	defer done()
 
@@ -548,7 +553,20 @@ func (c *Conn) ExecStream(ctx context.Context, op uint16, params []uint32, dataO
 		return nil, writeErr
 	}
 
-	return c.readOpResponse(ctx, op, txID, dst, setOpDeadlines)
+	rparams, err := c.readOpResponse(ctx, op, txID, dst, setOpDeadlines)
+	if op == 0x1002 && err == nil {
+		c.txCounter.Store(0)
+		c.lastTxID.Store(0)
+	}
+	return rparams, err
+}
+
+func (c *Conn) operationTxID(op uint16) uint32 {
+	if op == 0x1002 { // OpenSession always uses transaction zero (PIMA 9.3.1).
+		c.lastTxID.Store(0)
+		return 0
+	}
+	return c.nextTxID()
 }
 
 func (c *Conn) nextTxID() uint32 {

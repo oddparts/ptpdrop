@@ -148,7 +148,7 @@ func (c *Conn) Events() <-chan Event { return c.events }
 func (c *Conn) DroppedEvents() uint64 { return c.dropped.Load() }
 
 // LastTransactionID returns the TransactionID allocated by the most recent Exec call
-// (0 before any operation has started).
+// (0 before any operation or immediately after OpenSession).
 func (c *Conn) LastTransactionID() uint32 { return c.lastTxID.Load() }
 
 func (c *Conn) nextTxID() uint32 {
@@ -326,7 +326,10 @@ func (c *Conn) Exec(ctx context.Context, op uint16, params []uint32, dataOut []b
 
 	opctx, cancel := c.opContext(ctx)
 	defer cancel()
-	txID := c.nextTxID()
+	var txID uint32
+	if op != 0x1002 { // OpenSession uses transaction zero (PIMA 9.3.1).
+		txID = c.nextTxID()
+	}
 	c.lastTxID.Store(txID)
 
 	cmdBlk, _ := encodeCommand(op, txID, params)
@@ -384,6 +387,10 @@ func (c *Conn) Exec(ctx context.Context, op uint16, params []uint32, dataOut []b
 			}
 			if code != responseOK {
 				return nil, &ptpip.ResponseError{Op: op, Code: code, Params: rparams}
+			}
+			if op == 0x1002 {
+				c.txCounter.Store(0)
+				c.lastTxID.Store(0)
 			}
 			return rparams, nil
 		default:

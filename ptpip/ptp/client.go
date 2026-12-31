@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -98,20 +97,14 @@ func (c *Client) GetDeviceInfo(ctx context.Context) (*DeviceInfo, error) {
 	return ParseDeviceInfo(data)
 }
 
-// OpenSession opens a PTP session, retrying once with session ID 1 if rejected.
+// OpenSession opens a PTP session with the caller's session ID (including zero).
+// Only InvalidParameter for an ID other than 1 triggers a single legacy retry with ID 1.
+// SessionAlreadyOpen is returned to the caller; closing another client's session is not automatic.
 func (c *Client) OpenSession(ctx context.Context, sessionID uint32) error {
-	if sessionID == 0 {
-		sessionID = 1
-	}
 	_, err := c.t.Exec(ctx, OpOpenSession, []uint32{sessionID}, nil, io.Discard)
-	if err == nil {
-		return nil
-	}
-	var re *ptpip.ResponseError
-	if sessionID != 1 && errors.As(err, &re) {
-		c.cfg.logger.Debug("OpenSession rejected session ID; retrying with 1", "session_id", sessionID, "code", re.Code)
-		_, err2 := c.t.Exec(ctx, OpOpenSession, []uint32{1}, nil, io.Discard)
-		return err2
+	if sessionID != 1 && ptpip.IsResponseCode(err, RespInvalidParameter) {
+		c.cfg.logger.Debug("OpenSession rejected session ID; retrying with 1", "session_id", sessionID)
+		_, err = c.t.Exec(ctx, OpOpenSession, []uint32{1}, nil, io.Discard)
 	}
 	return err
 }
@@ -132,10 +125,10 @@ func (c *Client) GetStorageInfo(ctx context.Context, storageID uint32) (*Storage
 	return ParseStorageInfo(data)
 }
 
-// GetNumObjects returns the number of objects on storageID reported by the camera.
+// GetNumObjects returns the number of objects on storageID without format or parent filtering.
 func (c *Client) GetNumObjects(ctx context.Context, storageID uint32) (uint32, error) {
 	var buf bytes.Buffer
-	rparams, err := c.t.Exec(ctx, OpGetNumObjects, []uint32{storageID}, nil, &buf)
+	rparams, err := c.t.Exec(ctx, OpGetNumObjects, []uint32{storageID, 0, 0}, nil, &buf)
 	if err != nil {
 		return 0, err
 	}
@@ -153,7 +146,9 @@ func (c *Client) GetStorageIDs(ctx context.Context) ([]uint32, error) {
 	return ParseStorageIDs(data)
 }
 
-// GetObjectHandles fetches handles for storage, format and parent handle (0 = all/root).
+// GetObjectHandles fetches handles for storage, format and parent. Format 0 selects
+// all formats; parent 0 selects all handles, 0xFFFFFFFF selects root-of-store
+// children only, and an association handle selects that association's direct children.
 func (c *Client) GetObjectHandles(ctx context.Context, storageID, format, parent uint32) ([]uint32, error) {
 	data, err := c.getData(ctx, OpGetObjectHandles, []uint32{storageID, format, parent})
 	if err != nil {
@@ -169,7 +164,7 @@ func (c *Client) GetObjectHandles(ctx context.Context, storageID, format, parent
 	return ids, nil
 }
 
-// AllObjectHandles returns all handles for the first standard root query of storageID.
+// AllObjectHandles returns all handles on storageID, including descendants (parent 0).
 func (c *Client) AllObjectHandles(ctx context.Context, storageID uint32) ([]uint32, error) {
 	return c.GetObjectHandles(ctx, storageID, 0, 0)
 }
@@ -225,6 +220,9 @@ func (w *countWriter) Write(p []byte) (int, error) {
 }
 
 // GetPartialObject reads up to size bytes starting at offset, returning bytes written to dst.
+// A short data phase at the end of an object is normal; the response parameter reporting
+// bytes transferred is available via GetPartialObjectInfo. Offset and size are uint32
+// wire fields, so offsets of 2^32 or greater cannot be requested by this operation.
 func (c *Client) GetPartialObject(ctx context.Context, handle uint32, offset, size uint32, dst io.Writer) (int64, error) {
 	cw := &countWriter{w: dst}
 	_, err := c.t.Exec(ctx, OpGetPartialObject, []uint32{handle, offset, size}, nil, cw)
@@ -329,6 +327,7 @@ func (c *Client) ResetDevicePropValue(ctx context.Context, propCode uint32) erro
 
 // TerminateOpenCapture stops an open-ended capture started by InitiateOpenCapture (PIMA 15740:2000
 // Clause 10.4.24); transactionID is the TransactionID of that InitiateOpenCapture operation.
+// RespCaptureAlreadyTerminated is returned unchanged so callers can handle it explicitly.
 func (c *Client) TerminateOpenCapture(ctx context.Context, transactionID uint32) error {
 	_, err := c.t.Exec(ctx, OpTerminateOpenCapture, []uint32{transactionID}, nil, io.Discard)
 	return err
@@ -359,13 +358,13 @@ func (c *Client) CopyObject(ctx context.Context, handle, storageID, parentHandle
 // It returns the wire transaction ID of the InitiateOpenCapture transaction for TerminateOpenCapture,
 // and requires c's Transporter to implement TransactionTracker.
 func (c *Client) InitiateOpenCapture(ctx context.Context, storageID, format uint32) (uint32, error) {
-	_, err := c.t.Exec(ctx, OpInitiateOpenCapture, []uint32{storageID, format}, nil, io.Discard)
-	if err != nil {
-		return 0, err
-	}
 	tr, ok := c.t.(TransactionTracker)
 	if !ok {
 		return 0, fmt.Errorf("ptp: InitiateOpenCapture requires transport implementing TransactionTracker to know transaction ID")
+	}
+	_, err := c.t.Exec(ctx, OpInitiateOpenCapture, []uint32{storageID, format}, nil, io.Discard)
+	if err != nil {
+		return 0, err
 	}
 	return tr.LastTransactionID(), nil
 }
