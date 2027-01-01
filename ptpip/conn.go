@@ -496,7 +496,7 @@ func (c *Conn) Exec(ctx context.Context, op uint16, params []uint32, dataOut []b
 		return nil, writeErr
 	}
 
-	rparams, err := c.readOpResponse(ctx, op, txID, dst, setOpDeadlines)
+	rparams, err := c.readOpResponse(ctx, op, txID, dst, setOpDeadlines, done)
 	if op == 0x1002 && err == nil {
 		c.txCounter.Store(0)
 		c.lastTxID.Store(0)
@@ -553,7 +553,7 @@ func (c *Conn) ExecStream(ctx context.Context, op uint16, params []uint32, dataO
 		return nil, writeErr
 	}
 
-	rparams, err := c.readOpResponse(ctx, op, txID, dst, setOpDeadlines)
+	rparams, err := c.readOpResponse(ctx, op, txID, dst, setOpDeadlines, done)
 	if op == 0x1002 && err == nil {
 		c.txCounter.Store(0)
 		c.lastTxID.Store(0)
@@ -590,12 +590,20 @@ func (c *Conn) setupOpIO(ctx context.Context, op uint16) (setDeadlines func(), w
 	}
 	setDeadlines()
 
+	doneCh := make(chan struct{})
 	stopCancel := context.AfterFunc(ctx, func() {
+		defer close(doneCh)
 		_ = c.cmd.SetDeadline(time.Now())
 	})
+	var doneOnce sync.Once
 	done = func() {
-		stopCancel()
-		_ = c.cmd.SetDeadline(time.Time{})
+		// Wait for any started AfterFunc callback before clearing deadlines so it cannot stomp them later.
+		doneOnce.Do(func() {
+			if !stopCancel() {
+				<-doneCh
+			}
+			_ = c.cmd.SetDeadline(time.Time{})
+		})
 	}
 
 	// wrapWriteErr reports context cancellation in preference to a deadline-induced socket error
@@ -672,25 +680,27 @@ func readStreamChunk(r io.Reader, buf []byte) (int, error) {
 	return n, nil
 }
 
-func (c *Conn) readOpResponse(ctx context.Context, op uint16, txID uint32, dst io.Writer, setOpDeadlines func()) ([]uint32, error) {
+func (c *Conn) readOpResponse(ctx context.Context, op uint16, txID uint32, dst io.Writer, setOpDeadlines func(), done func()) ([]uint32, error) {
 	var expected uint64
 	gotStart := false
 	var received uint64
 	for {
 		setOpDeadlines()
 		if err := ctx.Err(); err != nil {
-			return nil, fmt.Errorf("operation 0x%04x canceled: %w", op, err)
+			done()
+			return c.cancelAndDrainOp(op, txID, err)
 		}
 		pt, body, err := wire.ReadPacket(c.cmd, wire.MaxPacketSize)
 		if err != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
-				return nil, fmt.Errorf("operation 0x%04x canceled: %w", op, ctxErr)
+				done()
+				return c.cancelAndDrainOp(op, txID, ctxErr)
 			}
-			// Socket read deadline is set to ctx.Deadline() when earlier than ioTimeout, so the
-			// kernel deadline can trip a few microseconds before ctx.Err() is published.
+			// Socket read deadline can trip microseconds before ctx.Err() is published.
 			var ne net.Error
 			if dl, ok := ctx.Deadline(); ok && !time.Now().Before(dl) && errors.As(err, &ne) && ne.Timeout() {
-				return nil, fmt.Errorf("operation 0x%04x canceled: %w", op, context.DeadlineExceeded)
+				done()
+				return c.cancelAndDrainOp(op, txID, context.DeadlineExceeded)
 			}
 			return nil, fmt.Errorf("reading operation 0x%04x response: %w", op, err)
 		}
@@ -737,6 +747,36 @@ func (c *Conn) readOpResponse(ctx context.Context, op uint16, txID uint32, dst i
 			}
 		default:
 			return nil, &ProtocolError{Msg: fmt.Sprintf("unexpected packet type %d during operation response", pt)}
+		}
+	}
+}
+
+// cancelAndDrainOp resyncs the command socket after mid-operation ctx cancel via CIPA Cancel
+// and draining through the matching OperationResponse; on drain failure it closes the connection.
+func (c *Conn) cancelAndDrainOp(op uint16, txID uint32, cause error) ([]uint32, error) {
+	const drainTimeout = 250 * time.Millisecond
+	deadline := time.Now().Add(drainTimeout)
+	c.cmdWriteMu.Lock()
+	_ = c.cmd.SetWriteDeadline(deadline)
+	writeErr := wire.WritePacket(c.cmd, wire.PktCancel, wire.EncodeUint32Body(txID))
+	c.cmdWriteMu.Unlock()
+	if writeErr != nil {
+		_ = c.Close()
+		return nil, fmt.Errorf("operation 0x%04x canceled (connection closed): %w", op, cause)
+	}
+	_ = c.cmd.SetReadDeadline(deadline)
+	for {
+		pt, body, err := wire.ReadPacket(c.cmd, wire.MaxPacketSize)
+		if err != nil {
+			_ = c.Close()
+			return nil, fmt.Errorf("operation 0x%04x canceled (connection closed): %w", op, cause)
+		}
+		if pt == wire.PktOperationResponse {
+			_, rtx, _, derr := wire.DecodeOpResponse(body)
+			if derr == nil && rtx == txID {
+				_ = c.cmd.SetDeadline(time.Time{})
+				return nil, fmt.Errorf("operation 0x%04x canceled: %w", op, cause)
+			}
 		}
 	}
 }

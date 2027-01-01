@@ -308,6 +308,10 @@ func (s *Simulator) commandLoop(conn net.Conn, wc io.Writer, sid uint32) error {
 			_ = wire.WritePacket(wc, wire.PktProbeResponse, nil)
 			continue
 		}
+		// Simulator handles requests serially, so an in-flight response is already sent; ignore late Cancel.
+		if pt == wire.PktCancel {
+			continue
+		}
 		if pt != wire.PktOperationRequest {
 			return errors.New("unexpected non-operation packet on command channel")
 		}
