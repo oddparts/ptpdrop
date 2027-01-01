@@ -1,10 +1,11 @@
-# ptpdrop example configuration (paths shown match deploy/ptpdrop.container Quadlet bind mounts).
-# Timezone comes from standard TZ env (Quadlet sets TZ=UTC).
+# ptpdrop example configuration (container paths match deploy/ptpdrop.container bind mounts).
+# Timezone comes from standard TZ env (set TZ in the environment or Quadlet unit, e.g. TZ=UTC).
 
 state_dir = "/state"
 
 [web]
-# Quadlet uses Network=host so an external web app / reverse proxy on the server reaches this directly.
+# Network=host lets a reverse proxy on the same host reach the web UI directly.
+# Keep listen on 127.0.0.1 unless you put authentication in front of it.
 listen = "127.0.0.1:8787"
 base_path = ""                  # optional subpath prefix (e.g. "/ptpdrop") if proxied under a subpath
 
@@ -14,9 +15,9 @@ quiet_period = "15s"
 # Optional Bearer token via PTPDROP_NTFY_TOKEN in EnvironmentFile= (never put tokens in this file).
 
 [[cameras]]
-name = "6d2"
-ip = "192.0.2.93"
-dir = "/photos/6d2"             # bound to host /srv/photos/eos
+name = "eos"
+ip = "192.0.2.93"               # example IP (RFC 5737 TEST-NET-1) — use your camera's reserved Wi-Fi IP
+dir = "/photos/eos"             # container path; Quadlet bind-mounts host /srv/photos/eos here
 extensions = [".CR2", ".JPG", ".MP4"]
 mode = "all"                    # all | protected | camera_list | manual
 layout = "flat"                 # flat | year | month | date | folder | camera_year (or set custom templates below)
@@ -29,10 +30,10 @@ remote_mode = false              # send Canon SetRemoteMode(1) after OpenSession
 event_mode = false               # send Canon SetEventMode(1) after OpenSession if body needs it
 
 [[cameras]]
-name = "g9x"
-ip = "192.0.2.20"               # replace with G9 X reserved IP on bring-up
-dir = "/photos/g9x"             # bound to host /srv/photos/powershot
+name = "powershot"
+ip = "192.0.2.20"               # example IP (RFC 5737 TEST-NET-1) — use a DHCP reservation for this camera
+dir = "/photos/powershot"       # container path; Quadlet bind-mounts host /srv/photos/powershot here
 extensions = [".JPG", ".MP4"]
 mode = "all"
 layout = "flat"
-# advertise = true               # broadcast SSDP/UPnP host presence if G9 X "Select a Device" pairing list needs it
+# advertise = true               # broadcast SSDP/UPnP presence if camera "Select a Device" pairing needs it

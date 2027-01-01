@@ -1,7 +1,8 @@
 # ptpdrop
 
 `ptpdrop` pulls photos and videos from Canon Wi-Fi cameras over PTP/IP and lands
-them atomically in destination folders — without writing to the camera or changing its settings.
+them atomically in local destination folders without writing to the camera or
+changing its settings.
 
 The repository also hosts **`ptpip`**, a zero-dependency Go library for PTP/IP
 (CIPA DC-X005), PIMA 15740 (`ptp`, `ptpusb`), and Canon Wi-Fi extensions (`canon`).

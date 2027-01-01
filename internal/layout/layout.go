@@ -190,7 +190,7 @@ func ValidateRelativePath(rel string) error {
 		return fmt.Errorf("rendered path %q is not a safe local relative path", rel)
 	}
 	if filepath.Ext(p) == "" {
-		return fmt.Errorf("rendered filename %q has no extension (keep file extensions for imports)", filepath.Base(p))
+		return fmt.Errorf("rendered filename %q has no extension", filepath.Base(p))
 	}
 	parts := strings.Split(rel, "/")
 	for _, seg := range parts {
@@ -234,13 +234,13 @@ func Samples() []Fields {
 	}
 	loc := time.Local
 	rows := []sampleRow{
-		{"IMG_0001.JPG", "2026-12-29T14:30:22", "100CANON", "6d2", "Canon EOS 6D Mark II"},
-		{"IMG_1042.CR2", "2026-12-29T14:31:05", "100CANON", "6d2", "Canon EOS 6D Mark II"},
-		{"MVI_0044.MP4", "2026-12-29T15:02:10", "100CANON", "6d2", "Canon EOS 6D Mark II"},
-		{"IMG_2310.CR2", "2026-08-14T09:15:44", "101CANON", "6d2", "Canon EOS 6D Mark II"},
-		{"IMG_0819.JPG", "2024-07-04T18:45:00", "100CANON", "6d2", "Canon EOS 6D Mark II"},
-		{"IMG_5490.JPG", "2026-12-29T16:10:03", "100CANON", "g9x", "Canon PowerShot G9 X"},
-		{"MVI_0021.MP4", "2025-03-11T11:20:30", "100CANON", "g9x", "Canon PowerShot G9 X"},
+		{"IMG_0001.JPG", "2026-12-29T14:30:22", "100CANON", "eos", "Canon EOS 6D Mark II"},
+		{"IMG_1042.CR2", "2026-12-29T14:31:05", "100CANON", "eos", "Canon EOS 6D Mark II"},
+		{"MVI_0044.MP4", "2026-12-29T15:02:10", "100CANON", "eos", "Canon EOS 6D Mark II"},
+		{"IMG_2310.CR2", "2026-08-14T09:15:44", "101CANON", "eos", "Canon EOS 6D Mark II"},
+		{"IMG_0819.JPG", "2024-07-04T18:45:00", "100CANON", "eos", "Canon EOS 6D Mark II"},
+		{"IMG_5490.JPG", "2026-12-29T16:10:03", "100CANON", "powershot", "Canon PowerShot G9 X"},
+		{"MVI_0021.MP4", "2025-03-11T11:20:30", "100CANON", "powershot", "Canon PowerShot G9 X"},
 	}
 	out := make([]Fields, 0, len(rows))
 	for _, r := range rows {
