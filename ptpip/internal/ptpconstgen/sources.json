@@ -17,6 +17,15 @@
       "sha256": "240c2c0e11bd2a4f7c62a7650b831e03db4eff9c8fad467455fab183cca7e0f7",
       "license": "GPL-2.0-or-later",
       "mode": "ephemeral-crosscheck"
+    },
+    {
+      "name": "aosp-mtp",
+      "commit": "e2f098935447ca4945946de5cb69db843fe3f003",
+      "url": "https://android.googlesource.com/platform/frameworks/av/+/e2f098935447ca4945946de5cb69db843fe3f003/media/mtp/mtp.h?format=TEXT",
+      "encoding": "base64",
+      "sha256": "53c488d897f1c546a12004ed19151a25b7e4c4d21b4dd37111d595bf23c47096",
+      "license": "Apache-2.0",
+      "mode": "ephemeral-crosscheck"
     }
   ]
 }

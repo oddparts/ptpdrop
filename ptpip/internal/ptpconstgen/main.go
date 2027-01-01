@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"flag"
@@ -28,6 +29,7 @@ type sourceConfig struct {
 	SHA256   string `json:"sha256"`
 	License  string `json:"license"`
 	Mode     string `json:"mode"`
+	Encoding string `json:"encoding,omitempty"`
 	SPDXFile string `json:"spdx_file"`
 }
 
@@ -54,7 +56,8 @@ type pair struct {
 }
 
 type compareFile struct {
-	Pairs []pair `json:"pairs"`
+	Pairs     []pair `json:"pairs"`
+	AOSPPairs []pair `json:"aosp_pairs,omitempty"`
 }
 
 func main() {
@@ -107,7 +110,7 @@ func loadSources(path string) ([]sourceConfig, error) {
 	}
 	var entries []sourceConfig
 	if err := json.Unmarshal(b, &entries); err == nil {
-		return entries, nil
+		return validateSources(entries)
 	}
 	var wrapped struct {
 		Sources []sourceConfig `json:"sources"`
@@ -115,7 +118,16 @@ func loadSources(path string) ([]sourceConfig, error) {
 	if err := json.Unmarshal(b, &wrapped); err != nil {
 		return nil, fmt.Errorf("parse sources: %w", err)
 	}
-	return wrapped.Sources, nil
+	return validateSources(wrapped.Sources)
+}
+
+func validateSources(entries []sourceConfig) ([]sourceConfig, error) {
+	for _, entry := range entries {
+		if entry.Encoding != "" && entry.Encoding != "base64" {
+			return nil, fmt.Errorf("source %q has unsupported encoding %q", entry.Name, entry.Encoding)
+		}
+	}
+	return entries, nil
 }
 
 func runGenerate(args []string) error {
@@ -377,15 +389,16 @@ func readGoConstants(dir string) (map[string]uint64, error) {
 
 func runCuratedVerify(args []string) error {
 	fs := flag.NewFlagSet("curated-verify", flag.ContinueOnError)
-	primary, secondary, pairsPath := "", "", ""
+	primary, secondary, aosp, pairsPath := "", "", "", ""
 	fs.StringVar(&primary, "pict-header", "", "primary C header")
-	fs.StringVar(&secondary, "wireshark-header", "", "secondary C header")
+	fs.StringVar(&secondary, "wireshark-header", "", "Wireshark C header")
+	fs.StringVar(&aosp, "aosp-header", "", "AOSP C header")
 	fs.StringVar(&pairsPath, "pairs", "", "comparison JSON")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if primary == "" || secondary == "" || pairsPath == "" {
-		return fmt.Errorf("--pict-header, --wireshark-header and --pairs are required")
+	if primary == "" || pairsPath == "" {
+		return fmt.Errorf("--pict-header and --pairs are required")
 	}
 	var cfg compareFile
 	b, err := os.ReadFile(pairsPath)
@@ -399,11 +412,36 @@ func runCuratedVerify(args []string) error {
 	if err != nil {
 		return err
 	}
-	right, err := readAndResolveHeader(secondary)
-	if err != nil {
-		return err
+	if len(cfg.Pairs) > 0 {
+		if secondary == "" {
+			return fmt.Errorf("--wireshark-header is required for pairs")
+		}
+		right, err := readAndResolveHeader(secondary)
+		if err != nil {
+			return err
+		}
+		if err := verifyPairs(left, right, cfg.Pairs); err != nil {
+			return err
+		}
 	}
-	for _, p := range cfg.Pairs {
+	if len(cfg.AOSPPairs) > 0 {
+		if aosp == "" {
+			return fmt.Errorf("--aosp-header is required for aosp_pairs")
+		}
+		right, err := readAndResolveHeader(aosp)
+		if err != nil {
+			return err
+		}
+		if err := verifyPairs(left, right, cfg.AOSPPairs); err != nil {
+			return err
+		}
+	}
+	fmt.Printf("curated verify: %d wireshark pairs, %d aosp pairs OK\n", len(cfg.Pairs), len(cfg.AOSPPairs))
+	return nil
+}
+
+func verifyPairs(left, right map[string]uint64, pairs []pair) error {
+	for _, p := range pairs {
 		lv, ok := left[p.Primary]
 		if !ok {
 			return fmt.Errorf("missing primary macro %q", p.Primary)
@@ -430,8 +468,9 @@ func runCuratedVerify(args []string) error {
 
 func runFetch(args []string) error {
 	fs := flag.NewFlagSet("fetch", flag.ContinueOnError)
-	var url, source, sources, expected, out string
+	var url, source, sources, expected, out, encoding string
 	fs.StringVar(&url, "url", "", "URL to fetch (overrides registered source URL)")
+	fs.StringVar(&encoding, "encoding", "", "body encoding (empty for raw, or base64)")
 	fs.StringVar(&source, "source", "", "registered source name")
 	fs.StringVar(&sources, "sources", "sources.json", "source registry JSON")
 	fs.StringVar(&expected, "sha256", "", "expected SHA256 hex (overrides registered source hash)")
@@ -454,6 +493,9 @@ func runFetch(args []string) error {
 				if expected == "" {
 					expected = entry.SHA256
 				}
+				if encoding == "" {
+					encoding = entry.Encoding
+				}
 				break
 			}
 		}
@@ -472,6 +514,10 @@ func runFetch(args []string) error {
 	if err != nil {
 		return err
 	}
+	data, err = decodeSourceBody(encoding, data)
+	if err != nil {
+		return err
+	}
 	hash := sha256.Sum256(data)
 	if subtle.ConstantTimeCompare(hash[:], want) != 1 {
 		return fmt.Errorf("sha256 mismatch: expected %x, got %x", want, hash)
@@ -483,6 +529,21 @@ func runFetch(args []string) error {
 	}
 	fmt.Println(hex.EncodeToString(hash[:]))
 	return nil
+}
+
+func decodeSourceBody(encoding string, body []byte) ([]byte, error) {
+	switch encoding {
+	case "":
+		return body, nil
+	case "base64":
+		decoded, err := base64.StdEncoding.DecodeString(string(body))
+		if err != nil {
+			return nil, fmt.Errorf("decode base64 header: %w", err)
+		}
+		return decoded, nil
+	default:
+		return nil, fmt.Errorf("unsupported encoding %q", encoding)
+	}
 }
 
 func fetchURL(url string) ([]byte, error) {
