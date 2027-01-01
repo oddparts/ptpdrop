@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -24,6 +25,13 @@ import (
 
 func setupWeb(t *testing.T, basePath string) (*httptest.Server, *store.Store) {
 	t.Helper()
+	ts, st, _ := setupWebWithDir(t, basePath)
+	return ts, st
+}
+
+func setupWebWithDir(t *testing.T, basePath string) (*httptest.Server, *store.Store, string) {
+	t.Helper()
+	cameraDir := t.TempDir()
 	cfg, err := config.Parse([]byte(`
 state_dir = "` + filepath.ToSlash(t.TempDir()) + `"
 [web]
@@ -32,7 +40,7 @@ base_path = "` + basePath + `"
 [[cameras]]
 name = "6d2"
 ip = "192.0.2.93"
-dir = "` + filepath.ToSlash(t.TempDir()) + `"
+dir = "` + filepath.ToSlash(cameraDir) + `"
 `))
 	require.NoError(t, err)
 	st, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "s.db"))
@@ -50,7 +58,7 @@ dir = "` + filepath.ToSlash(t.TempDir()) + `"
 	srv := New(cfg, mgr, st, m, nil)
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
-	return ts, st
+	return ts, st, cameraDir
 }
 
 func TestStatusPreviewAndObjectsEndpoints(t *testing.T) {
@@ -118,6 +126,38 @@ func TestStatusPreviewAndObjectsEndpoints(t *testing.T) {
 	mb, _ := io.ReadAll(r.Body)
 	_ = r.Body.Close()
 	require.Contains(t, string(mb), "ptpdrop_")
+}
+
+func TestStatusResumablePartialsRequireReadableJournal(t *testing.T) {
+	ts, _, dir := setupWebWithDir(t, "")
+	getCount := func() float64 {
+		t.Helper()
+		resp, err := http.Get(ts.URL + "/api/status")
+		require.NoError(t, err)
+		defer func() { _ = resp.Body.Close() }()
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		var snap struct {
+			Cameras []struct {
+				ResumablePartials float64   `json:"resumable_partials"`
+				ActiveFile        *struct{} `json:"active_file"`
+			} `json:"cameras"`
+		}
+		require.NoError(t, json.NewDecoder(resp.Body).Decode(&snap))
+		require.Len(t, snap.Cameras, 1)
+		return snap.Cameras[0].ResumablePartials
+	}
+	require.Zero(t, getCount())
+	partialDir := filepath.Join(dir, ".ptpdrop-partial")
+	require.NoError(t, os.MkdirAll(partialDir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(partialDir, "bare.part"), []byte("x"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(partialDir, "tmp.part"), []byte("x"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(partialDir, "tmp.part.journal.json.tmp"), []byte("{}"), 0o600))
+	require.NoError(t, os.Mkdir(filepath.Join(partialDir, "folder.part"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(partialDir, "folder.part.journal.json"), []byte("{}"), 0o600))
+	require.Zero(t, getCount())
+	require.NoError(t, os.WriteFile(filepath.Join(partialDir, "valid.part"), []byte("x"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(partialDir, "valid.part.journal.json"), []byte("{}"), 0o600))
+	require.Equal(t, float64(1), getCount())
 }
 
 func TestSSEFirstFrameAndCoalescingStream(t *testing.T) {

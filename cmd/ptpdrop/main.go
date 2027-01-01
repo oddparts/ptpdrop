@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/signal"
 	"runtime/debug"
@@ -95,6 +96,7 @@ func runCLI(ctx context.Context, args []string, out, errOut io.Writer) int {
 					&cli.StringFlag{Name: "camera", Usage: "camera name `NAME` from config"},
 					&cli.BoolFlag{Name: "all", Usage: "pull all configured cameras"},
 					&cli.BoolFlag{Name: "force", Usage: "include files already in upload history (never overwrites existing files)"},
+					&cli.BoolFlag{Name: "json", Usage: "print batch summary as JSON"},
 					&cli.DurationFlag{Name: "timeout", Value: 10 * time.Minute, Usage: "maximum total time to wait (`DURATION`)"},
 				},
 				Action: func(ctx context.Context, cmd *cli.Command) error {
@@ -103,7 +105,30 @@ func runCLI(ctx context.Context, args []string, out, errOut io.Writer) int {
 						Camera:     cmd.String("camera"),
 						All:        cmd.Bool("all"),
 						Force:      cmd.Bool("force"),
+						JSON:       cmd.Bool("json"),
 						Timeout:    cmd.Duration("timeout"),
+					}, out, errOut)
+				},
+			},
+			{
+				Name:  "probe",
+				Usage: "read-only camera capability probe (JSON report; requires exclusive camera lock)",
+				Flags: []cli.Flag{
+					cfgFlag,
+					&cli.StringFlag{Name: "camera", Usage: "camera name `NAME` from config (required)"},
+					&cli.BoolFlag{Name: "capabilities", Value: true, Usage: "run read-only capability probe (default)"},
+					&cli.IntFlag{Name: "sample-handle", Value: 0, Usage: "optional object handle for partial probes (`HANDLE`)"},
+					&cli.DurationFlag{Name: "timeout", Value: 45 * time.Second, Usage: "maximum total probe time (`DURATION`)"},
+				},
+				Action: func(ctx context.Context, cmd *cli.Command) error {
+					handle := cmd.Int("sample-handle")
+					if handle < 0 || uint64(handle) > math.MaxUint32 {
+						return errors.New("--sample-handle must be between 0 and 4294967295")
+					}
+					return app.ProbeCapabilities(ctx, app.ProbeOptions{
+						ConfigPath: cmd.String("config"), Camera: cmd.String("camera"),
+						Capabilities: cmd.Bool("capabilities"), SampleHandle: uint32(handle),
+						Timeout: cmd.Duration("timeout"),
 					}, out, errOut)
 				},
 			},

@@ -96,7 +96,8 @@
     const stats = el("div", "stats");
     const stLine1 = el("div");
     const stLine2 = el("div");
-    stats.append(stLine1, stLine2);
+    const stPartials = el("div");
+    stats.append(stLine1, stLine2, stPartials);
     const lastBatch = el("div", "last-batch");
     const modeLine = el("div", "muted small");
 
@@ -202,7 +203,7 @@
 
     cardEls.set(cam.name, {
       root, model, badge, sub, banner, bannerMsg, bannerPre, bannerDetails,
-      progWrap, pFile, pFill, pLeft, pRight, stLine1, stLine2, lastBatch, modeLine,
+      progWrap, pFile, pFill, pLeft, pRight, stLine1, stLine2, stPartials, lastBatch, modeLine,
       bPause, recentSummary, recentList, recentSig: "", mbox,
     });
     if (cam.mode === "manual") loadManualFiles(cam.name);
@@ -282,6 +283,7 @@
       r.modeLine.textContent = "Mode: " + (c.mode_description || c.mode);
       r.stLine1.textContent = "this session: " + c.session_files + " files (" + fmtBytes(c.session_bytes) + ")";
       r.stLine2.textContent = "uploaded by ptpdrop: " + c.lifetime_files + " files (" + fmtBytes(c.lifetime_bytes) + ") · last file " + (c.last_seen ? c.last_seen.split(" ")[1] : "—");
+      r.stPartials.textContent = c.resumable_partials > 0 ? c.resumable_partials + " resumable partial(s)" : "";
 
       if (c.last_error) {
         r.banner.hidden = false;

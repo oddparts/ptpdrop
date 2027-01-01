@@ -10,6 +10,8 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -116,10 +118,44 @@ func writeErrJSON(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]any{"ok": false, "error": msg})
 }
 
+func (s *Server) statusSnapshot(ctx context.Context) manager.Snapshot {
+	snap := s.mgr.Snapshot(ctx)
+	for i := range snap.Cameras {
+		if cam := s.cfg.CameraByName(snap.Cameras[i].Name); cam != nil {
+			snap.Cameras[i].ResumablePartials = resumablePartials(cam.Dir)
+		}
+	}
+	return snap
+}
+
+func resumablePartials(dir string) int {
+	partialDir := filepath.Join(dir, ".ptpdrop-partial")
+	entries, err := os.ReadDir(partialDir)
+	if err != nil {
+		return 0
+	}
+	count := 0
+	for _, entry := range entries {
+		if !strings.HasSuffix(entry.Name(), ".part") || !entry.Type().IsRegular() {
+			continue
+		}
+		journal, openErr := os.Open(filepath.Join(partialDir, entry.Name()+".journal.json"))
+		if openErr != nil {
+			continue
+		}
+		info, statErr := journal.Stat()
+		_ = journal.Close()
+		if statErr == nil && info.Mode().IsRegular() {
+			count++
+		}
+	}
+	return count
+}
+
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
-	writeJSON(w, http.StatusOK, s.mgr.Snapshot(ctx))
+	writeJSON(w, http.StatusOK, s.statusSnapshot(ctx))
 }
 
 func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
@@ -136,7 +172,7 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	sendSnap := func() bool {
 		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 		defer cancel()
-		data, err := json.Marshal(s.mgr.Snapshot(ctx))
+		data, err := json.Marshal(s.statusSnapshot(ctx))
 		if err != nil {
 			return true
 		}

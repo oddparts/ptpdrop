@@ -59,6 +59,8 @@ dir = "/srv/photos/import/eos"
 extensions = [".CR2", ".JPG", ".MP4"]
 mode = "all"                # all | protected | camera_list | manual
 layout = "flat"             # flat | year | month | date | folder | camera_year
+# poll_interval = "15s"     # optional card scan interval
+# chunk_size = 131072       # optional bytes per partial read
 ```
 
 Pass `--config /path/to/config.toml` to subcommands.
@@ -74,13 +76,15 @@ go build ./cmd/ptpdrop
 | Command | Purpose |
 | --- | --- |
 | `ptpdrop run --config CONFIG` | Run the daemon (`--log-level`, `--log-format`). |
-| `ptpdrop pull --config CONFIG (--camera NAME \| --all) [--force]` | Bounded one-shot pull (`--timeout` caps total time; `--force` includes already-recorded handles without overwriting files). |
+| `ptpdrop pull --config CONFIG (--camera NAME \| --all) [--force] [--json]` | Bounded one-shot pull (`--timeout` caps total time; `--force` includes already-recorded handles without overwriting files; `--json` outputs a batch summary). |
+| `ptpdrop probe --config CONFIG --camera NAME --capabilities` | Read-only capability report as JSON; requires the camera lock (stop the daemon for that camera first). |
 | `ptpdrop preview --config CONFIG [--camera NAME] [--live]` | Show where files would land (`--sample` runs offline, `--json` for machine output). |
 | `ptpdrop list --config CONFIG --camera NAME [--pending] [--cached]` | List files on a camera and whether they were already imported. |
 | `ptpdrop check-config --config CONFIG` | Validate configuration and layout templates offline. |
 
 The HTTP server (`[web] listen`) serves a status UI plus `/healthz`, `/metrics`,
 `/api/status`, and `POST /api/cameras/{name}/scan` and `/download` endpoints.
+`/api/status` includes live transfer progress and resumable partial counts per camera.
 Bind it to localhost or behind your own reverse proxy — it has no built-in auth.
 
 For containers, build [Containerfile](Containerfile) and adapt

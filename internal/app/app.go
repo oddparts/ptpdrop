@@ -144,7 +144,23 @@ type PullOptions struct {
 	Camera     string
 	All        bool
 	Force      bool
+	JSON       bool
 	Timeout    time.Duration
+}
+
+type pullCameraSummary struct {
+	Camera          string `json:"camera"`
+	FilesDownloaded int    `json:"files_downloaded"`
+	BytesDownloaded int64  `json:"bytes_downloaded"`
+	Complete        bool   `json:"complete"`
+	Error           string `json:"error,omitempty"`
+}
+
+type pullSummary struct {
+	Cameras         []pullCameraSummary `json:"cameras"`
+	FilesDownloaded int                 `json:"files_downloaded"`
+	BytesDownloaded int64               `json:"bytes_downloaded"`
+	Complete        bool                `json:"complete"`
 }
 
 // Pull runs a one-shot batch download synchronously for one or all cameras.
@@ -183,10 +199,37 @@ func Pull(ctx context.Context, opts PullOptions, out, errOut io.Writer) error {
 	}
 
 	var errs []error
+	summary := pullSummary{Cameras: []pullCameraSummary{}, Complete: true}
 	for _, name := range targets {
-		if _, err := mgr.RunOnce(ctx, name, opts.Force, out); err != nil {
-			_, _ = fmt.Fprintf(errOut, "pull %s failed: %v\n", name, err)
-			errs = append(errs, fmt.Errorf("%s: %w", name, err))
+		progressOut := out
+		if opts.JSON {
+			progressOut = errOut
+		}
+		n, runErr := mgr.RunOnce(ctx, name, opts.Force, progressOut)
+		if opts.JSON {
+			entry := pullCameraSummary{Camera: name, FilesDownloaded: n, Complete: runErr == nil}
+			for _, status := range mgr.Snapshot(ctx).Cameras {
+				if status.Name == name {
+					entry.BytesDownloaded = status.SessionBytes
+					break
+				}
+			}
+			if runErr != nil {
+				entry.Error = runErr.Error()
+				summary.Complete = false
+			}
+			summary.Cameras = append(summary.Cameras, entry)
+			summary.FilesDownloaded += n
+			summary.BytesDownloaded += entry.BytesDownloaded
+		}
+		if runErr != nil {
+			_, _ = fmt.Fprintf(errOut, "pull %s failed: %v\n", name, runErr)
+			errs = append(errs, fmt.Errorf("%s: %w", name, runErr))
+		}
+	}
+	if opts.JSON {
+		if err := json.NewEncoder(out).Encode(summary); err != nil {
+			return fmt.Errorf("write pull JSON: %w", err)
 		}
 	}
 	return errors.Join(errs...)

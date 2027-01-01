@@ -36,28 +36,29 @@ type RecentItem struct {
 
 // CameraStatusJSON is the JSON snapshot of one camera for the API and UI.
 type CameraStatusJSON struct {
-	Name             string          `json:"name"`
-	Model            string          `json:"model"`
-	Serial           string          `json:"serial"`
-	IP               string          `json:"ip"`
-	Mode             string          `json:"mode"`
-	ModeDescription  string          `json:"mode_description"`
-	State            string          `json:"state"`
-	StateLabel       string          `json:"state_label"`
-	LastSeen         string          `json:"last_seen"`
-	SessionFiles     int64           `json:"session_files"`
-	SessionBytes     int64           `json:"session_bytes"`
-	LifetimeFiles    int64           `json:"lifetime_files"`
-	LifetimeBytes    int64           `json:"lifetime_bytes"`
-	PendingCount     int             `json:"pending_count"`
-	ActiveFile       *ActiveFileInfo `json:"active_file"`
-	LastError        string          `json:"last_error"`
-	LastErrorDetail  string          `json:"last_error_detail"`
-	LastBatch        string          `json:"last_batch"`
-	Layout           string          `json:"layout"`
-	DirTemplate      string          `json:"dir_template"`
-	FilenameTemplate string          `json:"filename_template"`
-	Recent           []RecentItem    `json:"recent"`
+	Name              string          `json:"name"`
+	Model             string          `json:"model"`
+	Serial            string          `json:"serial"`
+	IP                string          `json:"ip"`
+	Mode              string          `json:"mode"`
+	ModeDescription   string          `json:"mode_description"`
+	State             string          `json:"state"`
+	StateLabel        string          `json:"state_label"`
+	LastSeen          string          `json:"last_seen"`
+	SessionFiles      int64           `json:"session_files"`
+	SessionBytes      int64           `json:"session_bytes"`
+	LifetimeFiles     int64           `json:"lifetime_files"`
+	LifetimeBytes     int64           `json:"lifetime_bytes"`
+	PendingCount      int             `json:"pending_count"`
+	ResumablePartials int             `json:"resumable_partials"`
+	ActiveFile        *ActiveFileInfo `json:"active_file"`
+	LastError         string          `json:"last_error"`
+	LastErrorDetail   string          `json:"last_error_detail"`
+	LastBatch         string          `json:"last_batch"`
+	Layout            string          `json:"layout"`
+	DirTemplate       string          `json:"dir_template"`
+	FilenameTemplate  string          `json:"filename_template"`
+	Recent            []RecentItem    `json:"recent"`
 }
 
 // Snapshot is the top-level JSON status payload.

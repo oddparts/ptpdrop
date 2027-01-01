@@ -25,7 +25,7 @@ func TestRunCLIHelpShowsPublicCommandsAndHidesHealthcheck(t *testing.T) {
 	rc := runCLI(context.Background(), []string{"ptpdrop", "--help"}, &out, &errOut)
 	require.Equal(t, 0, rc, "stderr: %s", errOut.String())
 	text := out.String()
-	for _, name := range []string{"run", "pull", "preview", "list", "check-config"} {
+	for _, name := range []string{"run", "pull", "probe", "preview", "list", "check-config"} {
 		require.Contains(t, text, name)
 	}
 	require.NotContains(t, text, "healthcheck")
@@ -162,6 +162,37 @@ dir = "/photos/6d2"
 	rc := runCLI(context.Background(), []string{"ptpdrop", "preview", "--sample", "--live", "--json", "-c", cfg}, &out, &errOut)
 	require.Equal(t, 0, rc, "stderr: %s", errOut.String())
 	require.Contains(t, out.String(), `"source":"sample"`)
+}
+
+func TestRunCLIProbeAndPullJSONFlagValidation(t *testing.T) {
+	cfg := writeCfg(t, `
+state_dir = "`+filepath.ToSlash(t.TempDir())+`"
+[[cameras]]
+name = "test"
+ip = "192.0.2.93"
+dir = "`+filepath.ToSlash(t.TempDir())+`"
+`)
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"probe", "-c", cfg}, "--camera NAME is required"},
+		{[]string{"probe", "-c", cfg, "--camera", "missing"}, `unknown camera "missing"`},
+		{[]string{"probe", "-c", cfg, "--camera", "test", "--capabilities=false"}, "only --capabilities"},
+		{[]string{"probe", "-c", cfg, "--camera", "test", "--sample-handle=-1"}, "--sample-handle must"},
+		{[]string{"probe", "-c", cfg, "--camera", "test", "--sample-handle=4294967296"}, "--sample-handle must"},
+	} {
+		var out, errOut bytes.Buffer
+		rc := runCLI(t.Context(), append([]string{"ptpdrop"}, tc.args...), &out, &errOut)
+		require.Equal(t, 1, rc)
+		require.Contains(t, errOut.String(), tc.want)
+		require.Empty(t, out.String())
+	}
+	var out, errOut bytes.Buffer
+	rc := runCLI(t.Context(), []string{"ptpdrop", "pull", "-c", cfg, "--camera", "missing", "--json"}, &out, &errOut)
+	require.Equal(t, 1, rc)
+	require.Contains(t, errOut.String(), `unknown camera "missing"`)
+	require.Empty(t, out.String())
 }
 
 func TestRunCLIInvalidLogFlagsFailBeforeStarting(t *testing.T) {
