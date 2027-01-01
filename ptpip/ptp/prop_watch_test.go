@@ -96,6 +96,44 @@ func TestWatchPropertyStreamsMatchingChanges(t *testing.T) {
 	}
 }
 
+func TestWatchPropertyMatchesFullWidthEventParam(t *testing.T) {
+	const code uint32 = 0x02000010
+	tr := &w1pWatchTransporter{desc: []byte{0x10, 0x00, 0x04, 0x00, 0x01, 0x64, 0x00, 0xC8, 0x00, 0x00}}
+	cli := ptp.NewClient(tr)
+	src := make(chan ptp.Event, 4)
+	hub := ptp.NewEventHubChan(src)
+	defer hub.Close()
+	defer close(src)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	updates, err := ptp.WatchProperty(ctx, cli, hub, code, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-updates:
+	case <-time.After(2 * time.Second):
+		t.Fatal("initial update timed out")
+	}
+	src <- ptp.Event{Code: ptp.EventDevicePropChanged, Params: []uint32{0x00000010}}
+	select {
+	case u := <-updates:
+		t.Fatalf("truncated code matched event: %+v", u)
+	case <-time.After(80 * time.Millisecond):
+	}
+	tr.desc[7] = 0x2C
+	tr.desc[8] = 0x01
+	src <- ptp.Event{Code: ptp.EventDevicePropChanged, Params: []uint32{code}}
+	select {
+	case u := <-updates:
+		if u.Err != nil || u.Value.Uint != 300 {
+			t.Fatalf("full-width update = %+v", u)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("matching full-width event timed out")
+	}
+}
+
 func TestWatchPropertyInitialErrorAndHubClose(t *testing.T) {
 	cli := ptp.NewClient(&w1pWatchTransporter{})
 	hub := ptp.NewEventHubChan(make(chan ptp.Event))

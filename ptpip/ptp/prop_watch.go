@@ -13,7 +13,7 @@ type PropUpdate struct {
 
 // WatchProperty streams DevicePropChanged (0x4006) updates for code, subscribing
 // before the initial read. Bodies may emit 0x4006 only for external changes. Closes on ctx/hub close.
-func WatchProperty(ctx context.Context, c *Client, hub *EventHub, code uint16, buf int) (<-chan PropUpdate, error) {
+func WatchProperty(ctx context.Context, c *Client, hub *EventHub, code uint32, buf int) (<-chan PropUpdate, error) {
 	if c == nil || hub == nil {
 		return nil, errors.New("ptp: WatchProperty requires non-nil client and hub")
 	}
@@ -54,7 +54,7 @@ func WatchProperty(ctx context.Context, c *Client, hub *EventHub, code uint16, b
 				dropped := sub.Dropped()
 				resync := dropped > lastDropped || ev.Dropped > 0
 				lastDropped = dropped
-				match := len(ev.Params) > 0 && ev.Params[0] == uint32(code)
+				match := len(ev.Params) > 0 && ev.Params[0] == code
 				if ev.Code != EventDevicePropChanged || (!match && !resync) {
 					continue
 				}

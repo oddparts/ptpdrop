@@ -14,20 +14,21 @@ var ErrPropNotSettable = errors.New("property is not settable")
 var ErrPropValueOutOfRange = errors.New("property value is not allowed")
 
 // GetPropDesc fetches and decodes the device's current property descriptor.
-func (c *Client) GetPropDesc(ctx context.Context, code uint16) (*DevicePropDesc, error) {
+func (c *Client) GetPropDesc(ctx context.Context, code uint32) (*DevicePropDesc, error) {
 	raw, err := c.GetDevicePropDesc(ctx, code)
 	if err != nil {
-		return nil, fmt.Errorf("get property %s descriptor: %w", PropCodeName(code), err)
+		return nil, fmt.Errorf("get property 0x%08X descriptor: %w", code, err)
 	}
 	desc, err := ParseDevicePropDesc(raw)
 	if err != nil {
-		return nil, fmt.Errorf("parse property %s descriptor: %w", PropCodeName(code), err)
+		return nil, fmt.Errorf("parse property 0x%08X descriptor: %w", code, err)
 	}
 	return desc, nil
 }
 
 // GetProp returns CurrentValue from the property descriptor, without a second device round-trip.
-func (c *Client) GetProp(ctx context.Context, code uint16) (Value, error) {
+// For 32-bit vendor codes, use GetPropTyped with the known data type instead.
+func (c *Client) GetProp(ctx context.Context, code uint32) (Value, error) {
 	desc, err := c.GetPropDesc(ctx, code)
 	if err != nil {
 		return Value{}, err
@@ -36,26 +37,26 @@ func (c *Client) GetProp(ctx context.Context, code uint16) (Value, error) {
 }
 
 // GetPropTyped fetches raw DevicePropValue bytes using the caller's known data type.
-func (c *Client) GetPropTyped(ctx context.Context, code uint16, dt DataType) (Value, error) {
+func (c *Client) GetPropTyped(ctx context.Context, code uint32, dt DataType) (Value, error) {
 	raw, err := c.GetDevicePropValue(ctx, code)
 	if err != nil {
-		return Value{}, fmt.Errorf("get property %s: %w", PropCodeName(code), err)
+		return Value{}, fmt.Errorf("get property 0x%08X: %w", code, err)
 	}
 	v, err := UnmarshalPropValue(dt, raw)
 	if err != nil {
-		return Value{}, fmt.Errorf("decode property %s: %w", PropCodeName(code), err)
+		return Value{}, fmt.Errorf("decode property 0x%08X: %w", code, err)
 	}
 	return v, nil
 }
 
 // SetProp sends a state-changing property write without checking the responder's descriptor; callers opt in explicitly.
-func (c *Client) SetProp(ctx context.Context, code uint16, v Value) error {
+func (c *Client) SetProp(ctx context.Context, code uint32, v Value) error {
 	b, err := v.MarshalBinary()
 	if err != nil {
-		return fmt.Errorf("encode property %s: %w", PropCodeName(code), err)
+		return fmt.Errorf("encode property 0x%08X: %w", code, err)
 	}
 	if err := c.SetDevicePropValue(ctx, code, b); err != nil {
-		return fmt.Errorf("set property %s: %w", PropCodeName(code), err)
+		return fmt.Errorf("set property 0x%08X: %w", code, err)
 	}
 	return nil
 }
@@ -90,7 +91,7 @@ func scalarType[T PropScalar]() DataType {
 }
 
 // GetPropAs fetches a value using the PIMA type corresponding to T.
-func GetPropAs[T PropScalar](ctx context.Context, c *Client, code uint16) (T, error) {
+func GetPropAs[T PropScalar](ctx context.Context, c *Client, code uint32) (T, error) {
 	var zero T
 	v, err := c.GetPropTyped(ctx, code, scalarType[T]())
 	if err != nil {
@@ -107,7 +108,7 @@ func GetPropAs[T PropScalar](ctx context.Context, c *Client, code uint16) (T, er
 }
 
 // SetPropAs encodes and writes the PIMA scalar type corresponding to T.
-func SetPropAs[T PropScalar](ctx context.Context, c *Client, code uint16, val T) error {
+func SetPropAs[T PropScalar](ctx context.Context, c *Client, code uint32, val T) error {
 	dt := scalarType[T]()
 	r := reflect.ValueOf(val)
 	v := Value{Type: dt}
@@ -126,29 +127,35 @@ func SetPropAs[T PropScalar](ctx context.Context, c *Client, code uint16, val T)
 type PropCheckOptions struct{ Force bool }
 
 // GetPropChecked returns the descriptor and current value, rejecting a current value outside the advertised form.
-func (c *Client) GetPropChecked(ctx context.Context, code uint16) (*DevicePropDesc, Value, error) {
+func (c *Client) GetPropChecked(ctx context.Context, code uint32) (*DevicePropDesc, Value, error) {
 	desc, err := c.GetPropDesc(ctx, code)
 	if err != nil {
 		return nil, Value{}, err
 	}
+	if uint32(desc.PropertyCode) != code {
+		return desc, desc.CurrentValue, fmt.Errorf("property descriptor code 0x%x does not match requested 0x%x", desc.PropertyCode, code)
+	}
 	if !desc.Allows(desc.CurrentValue) {
-		return desc, desc.CurrentValue, fmt.Errorf("property %s current value: %w", PropCodeName(code), ErrPropValueOutOfRange)
+		return desc, desc.CurrentValue, fmt.Errorf("property 0x%08X current value: %w", code, ErrPropValueOutOfRange)
 	}
 	return desc, desc.CurrentValue, nil
 }
 
 // SetPropChecked checks writability and allowed values before writing; Force skips the descriptor fetch and checks.
-func (c *Client) SetPropChecked(ctx context.Context, code uint16, v Value, opts *PropCheckOptions) error {
+func (c *Client) SetPropChecked(ctx context.Context, code uint32, v Value, opts *PropCheckOptions) error {
 	if opts == nil || !opts.Force {
 		desc, err := c.GetPropDesc(ctx, code)
 		if err != nil {
 			return err
 		}
+		if uint32(desc.PropertyCode) != code {
+			return fmt.Errorf("property descriptor code 0x%x does not match requested 0x%x", desc.PropertyCode, code)
+		}
 		if !desc.Settable() {
-			return fmt.Errorf("property %s: %w", PropCodeName(code), ErrPropNotSettable)
+			return fmt.Errorf("property 0x%08X: %w", code, ErrPropNotSettable)
 		}
 		if !desc.Allows(v) {
-			return fmt.Errorf("property %s: %w", PropCodeName(code), ErrPropValueOutOfRange)
+			return fmt.Errorf("property 0x%08X: %w", code, ErrPropValueOutOfRange)
 		}
 	}
 	return c.SetProp(ctx, code, v)

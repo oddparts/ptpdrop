@@ -11,10 +11,12 @@
     },
     {
       "name": "wireshark",
-      "url": "https://gitlab.com/wireshark/wireshark/-/raw/<operator-pinned-commit>/epan/dissectors/packet-ptpip.h",
+      "tag": "v4.6.11",
+      "commit": "6e5b8c99105214a55c85e81af0ea9ccf9c5083fc",
+      "url": "https://gitlab.com/wireshark/wireshark/-/raw/6e5b8c99105214a55c85e81af0ea9ccf9c5083fc/epan/dissectors/packet-ptpip.h",
+      "sha256": "240c2c0e11bd2a4f7c62a7650b831e03db4eff9c8fad467455fab183cca7e0f7",
       "license": "GPL-2.0-or-later",
-      "mode": "ephemeral-crosscheck",
-      "pin_policy": "operator-supplied-local-path-or-CI-pin"
+      "mode": "ephemeral-crosscheck"
     }
   ]
 }

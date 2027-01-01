@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"flag"
@@ -58,7 +59,7 @@ type compareFile struct {
 
 func main() {
 	if len(os.Args) < 2 {
-		fatalf("usage: ptpconstgen generate|verify-go|curated-verify")
+		fatalf("usage: ptpconstgen generate|verify-go|curated-verify|fetch|verify-online (fetch: --source NAME --sources FILE or --url URL --sha256 HEX, optional --out FILE)")
 	}
 	var err error
 	switch os.Args[1] {
@@ -315,7 +316,21 @@ func readAndResolveHeader(path string) (map[string]uint64, error) {
 	if err != nil {
 		return nil, err
 	}
-	return resolveDefines(defs)
+	values, err := resolveDefines(defs)
+	if err != nil {
+		return nil, err
+	}
+	enums, err := parseEnumValues(string(b))
+	if err != nil {
+		return nil, err
+	}
+	for name, value := range enums {
+		if prior, exists := values[name]; exists && prior != value {
+			return nil, fmt.Errorf("conflicting constant %s: 0x%x vs 0x%x", name, prior, value)
+		}
+		values[name] = value
+	}
+	return values, nil
 }
 
 func readGoConstants(dir string) (map[string]uint64, error) {
@@ -415,19 +430,57 @@ func runCuratedVerify(args []string) error {
 
 func runFetch(args []string) error {
 	fs := flag.NewFlagSet("fetch", flag.ContinueOnError)
-	url := ""
-	fs.StringVar(&url, "url", "", "URL to fetch")
+	var url, source, sources, expected, out string
+	fs.StringVar(&url, "url", "", "URL to fetch (overrides registered source URL)")
+	fs.StringVar(&source, "source", "", "registered source name")
+	fs.StringVar(&sources, "sources", "sources.json", "source registry JSON")
+	fs.StringVar(&expected, "sha256", "", "expected SHA256 hex (overrides registered source hash)")
+	fs.StringVar(&out, "out", "", "write verified bytes to this file")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if url == "" {
-		return fmt.Errorf("--url is required")
+	if source != "" {
+		entries, err := loadSources(sources)
+		if err != nil {
+			return err
+		}
+		found := false
+		for _, entry := range entries {
+			if entry.Name == source {
+				found = true
+				if url == "" {
+					url = entry.URL
+				}
+				if expected == "" {
+					expected = entry.SHA256
+				}
+				break
+			}
+		}
+		if !found {
+			return fmt.Errorf("unknown source %q", source)
+		}
+	}
+	if url == "" || expected == "" {
+		return fmt.Errorf("--source with a registered hash or --url and --sha256 are required")
+	}
+	want, err := hex.DecodeString(expected)
+	if err != nil || len(want) != sha256.Size {
+		return fmt.Errorf("invalid sha256 %q: expected 64 hex digits", expected)
 	}
 	data, err := fetchURL(url)
 	if err != nil {
 		return err
 	}
 	hash := sha256.Sum256(data)
+	if subtle.ConstantTimeCompare(hash[:], want) != 1 {
+		return fmt.Errorf("sha256 mismatch: expected %x, got %x", want, hash)
+	}
+	if out != "" {
+		if err := os.WriteFile(out, data, 0o644); err != nil {
+			return fmt.Errorf("write verified header: %w", err)
+		}
+	}
 	fmt.Println(hex.EncodeToString(hash[:]))
 	return nil
 }
@@ -436,11 +489,19 @@ func fetchURL(url string) ([]byte, error) {
 	client := &http.Client{Timeout: 30 * time.Second}
 	resp, err := client.Get(url)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("fetch header: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("HTTP status %s", resp.Status)
 	}
-	return io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	const maxHeader = 64 << 20
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxHeader+1))
+	if err != nil {
+		return nil, fmt.Errorf("read header: %w", err)
+	}
+	if len(data) > maxHeader {
+		return nil, fmt.Errorf("header exceeds 64 MiB limit")
+	}
+	return data, nil
 }

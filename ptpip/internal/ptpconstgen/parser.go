@@ -2,6 +2,9 @@ package main
 
 import (
 	"fmt"
+	"math"
+	"regexp"
+	"strconv"
 	"strings"
 	"unicode"
 )
@@ -40,10 +43,104 @@ func parseDefines(source string) (map[string]string, error) {
 		value := strings.TrimSpace(rest[i:])
 		value = stripLineComment(value)
 		if value != "" {
-			defines[name] = strings.TrimSpace(value)
+			value = strings.TrimSpace(value)
+			if prior, exists := defines[name]; exists && prior != value {
+				left, leftErr := parseInteger(prior)
+				right, rightErr := parseInteger(value)
+				if leftErr != nil || rightErr != nil || left != right {
+					return nil, fmt.Errorf("conflicting definition for %s: %q vs %q", name, prior, value)
+				}
+			}
+			defines[name] = value
 		}
 	}
 	return defines, nil
+}
+
+// parseEnumValues reads integer enum members; expressions are deliberately skipped.
+func parseEnumValues(source string) (map[string]uint64, error) {
+	clean := maskCStringLiterals(stripCComments(source))
+	blocks := regexp.MustCompile(`(?s)\benum(?:\s+[A-Za-z_]\w*)?\s*\{([^{}]*)\}\s*(?:[A-Za-z_]\w*)?\s*;`)
+	member := regexp.MustCompile(`^([A-Za-z_]\w*)(?:\s*=\s*(.*))?$`)
+	literal := regexp.MustCompile(`^(0[xX][0-9a-fA-F]+|[0-9]+)(?:[uU][lL]{0,2}|[lL]{1,2}[uU]?)?$`)
+	values := make(map[string]uint64)
+	for _, block := range blocks.FindAllStringSubmatch(clean, -1) {
+		next, implicit := uint64(0), true
+		for _, part := range strings.Split(block[1], ",") {
+			part = strings.TrimSpace(part)
+			if part == "" {
+				continue
+			}
+			m := member.FindStringSubmatch(part)
+			if m == nil {
+				implicit = false
+				continue
+			}
+			var value uint64
+			if m[2] != "" {
+				text := strings.TrimSpace(m[2])
+				if !literal.MatchString(text) {
+					implicit = false
+					continue
+				}
+				for len(text) > 0 && strings.ContainsRune("uUlL", rune(text[len(text)-1])) {
+					text = text[:len(text)-1]
+				}
+				base := 10
+				if strings.HasPrefix(text, "0x") || strings.HasPrefix(text, "0X") {
+					base, text = 16, text[2:]
+				}
+				var err error
+				value, err = strconv.ParseUint(text, base, 64)
+				if err != nil {
+					implicit = false
+					continue
+				}
+			} else if implicit {
+				value = next
+			} else {
+				continue
+			}
+			if prior, exists := values[m[1]]; exists && prior != value {
+				return nil, fmt.Errorf("conflicting enum value for %s: 0x%x vs 0x%x", m[1], prior, value)
+			}
+			values[m[1]] = value
+			implicit = value < math.MaxUint64
+			if implicit {
+				next = value + 1
+			}
+		}
+	}
+	return values, nil
+}
+
+func maskCStringLiterals(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	inString, escaped := false, false
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if inString {
+			if ch == '\n' {
+				b.WriteByte('\n')
+			} else {
+				b.WriteByte(' ')
+			}
+			if escaped {
+				escaped = false
+			} else if ch == '\\' {
+				escaped = true
+			} else if ch == '"' {
+				inString = false
+			}
+		} else if ch == '"' {
+			inString = true
+			b.WriteByte(' ')
+		} else {
+			b.WriteByte(ch)
+		}
+	}
+	return b.String()
 }
 
 func stripCComments(s string) string {

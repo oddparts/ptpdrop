@@ -369,28 +369,28 @@ func (c *Client) InitiateOpenCapture(ctx context.Context, storageID, format uint
 // GetDevicePropDesc returns the raw DevicePropDesc dataset bytes for propCode
 // (PIMA 15740:2000 Clause 10.4.20 and Table 23). Callers decoding non-scalar or range/
 // enumeration forms can decode the fields according to the dataset's DataType.
-func (c *Client) GetDevicePropDesc(ctx context.Context, propCode uint16) ([]byte, error) {
-	return c.getData(ctx, OpGetDevicePropDesc, []uint32{uint32(propCode)})
+func (c *Client) GetDevicePropDesc(ctx context.Context, propCode uint32) ([]byte, error) {
+	return c.getData(ctx, OpGetDevicePropDesc, []uint32{propCode})
 }
 
 // GetDevicePropValue returns the raw Device Property Value bytes for propCode (PIMA 15740:2000
 // Clause 10.4.21). Use GetDevicePropUint32 or GetDevicePropString for typed decoding.
-func (c *Client) GetDevicePropValue(ctx context.Context, propCode uint16) ([]byte, error) {
-	return c.getData(ctx, OpGetDevicePropValue, []uint32{uint32(propCode)})
+func (c *Client) GetDevicePropValue(ctx context.Context, propCode uint32) ([]byte, error) {
+	return c.getData(ctx, OpGetDevicePropValue, []uint32{propCode})
 }
 
 // SetDevicePropValue sends raw Device Property Value bytes for propCode (PIMA 15740:2000
 // Clause 10.4.22). Use SetDevicePropUint32 or SetDevicePropString for typed encoding.
-func (c *Client) SetDevicePropValue(ctx context.Context, propCode uint16, value []byte) error {
+func (c *Client) SetDevicePropValue(ctx context.Context, propCode uint32, value []byte) error {
 	if value == nil {
 		value = []byte{}
 	}
-	_, err := c.t.Exec(ctx, OpSetDevicePropValue, []uint32{uint32(propCode)}, value, io.Discard)
+	_, err := c.t.Exec(ctx, OpSetDevicePropValue, []uint32{propCode}, value, io.Discard)
 	return err
 }
 
 // GetDevicePropUint32 reads a UINT32 (Datatype 0x0006, PIMA 15740:2000 Table 3) device property.
-func (c *Client) GetDevicePropUint32(ctx context.Context, propCode uint16) (uint32, error) {
+func (c *Client) GetDevicePropUint32(ctx context.Context, propCode uint32) (uint32, error) {
 	data, err := c.GetDevicePropValue(ctx, propCode)
 	if err != nil {
 		return 0, err
@@ -402,12 +402,12 @@ func (c *Client) GetDevicePropUint32(ctx context.Context, propCode uint16) (uint
 }
 
 // SetDevicePropUint32 writes a UINT32 (Datatype 0x0006, PIMA 15740:2000 Table 3) device property.
-func (c *Client) SetDevicePropUint32(ctx context.Context, propCode uint16, value uint32) error {
+func (c *Client) SetDevicePropUint32(ctx context.Context, propCode uint32, value uint32) error {
 	return c.SetDevicePropValue(ctx, propCode, binary.LittleEndian.AppendUint32(nil, value))
 }
 
 // GetDevicePropString reads a STR (Datatype 0xFFFF, PIMA 15740:2000 Table 4) device property.
-func (c *Client) GetDevicePropString(ctx context.Context, propCode uint16) (string, error) {
+func (c *Client) GetDevicePropString(ctx context.Context, propCode uint32) (string, error) {
 	data, err := c.GetDevicePropValue(ctx, propCode)
 	if err != nil {
 		return "", err
@@ -423,7 +423,7 @@ func (c *Client) GetDevicePropString(ctx context.Context, propCode uint16) (stri
 }
 
 // SetDevicePropString writes a STR (Datatype 0xFFFF, PIMA 15740:2000 Table 4) device property.
-func (c *Client) SetDevicePropString(ctx context.Context, propCode uint16, value string) error {
+func (c *Client) SetDevicePropString(ctx context.Context, propCode uint32, value string) error {
 	if n := len(utf16.Encode([]rune(value))); n > 253 {
 		return fmt.Errorf("ptp: device property string too long (%d UTF-16 code units, max 253)", n)
 	}
