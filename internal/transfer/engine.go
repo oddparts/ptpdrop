@@ -31,6 +31,11 @@ var wholeObjectThreshold = uint64(math.MaxUint32)
 
 const partialDirName = ".ptpdrop-partial"
 
+// maxChunkAttempts includes the initial request and two retries per chunk.
+const maxChunkAttempts = 3
+
+var defaultRetryBackoffs = []time.Duration{200 * time.Millisecond, time.Second}
+
 // Task describes one planned file download.
 type Task struct {
 	Handle     uint32
@@ -84,6 +89,17 @@ func DownloadFile(
 	t Task,
 	chunkSize uint32,
 	onProgress func(done, total uint64),
+) (*Result, error) {
+	return downloadFile(ctx, cam, t, chunkSize, onProgress, defaultRetryBackoffs)
+}
+
+func downloadFile(
+	ctx context.Context,
+	cam *ptp.Client,
+	t Task,
+	chunkSize uint32,
+	onProgress func(done, total uint64),
+	backoffs []time.Duration,
 ) (*Result, error) {
 	// Explicit partial chunk sizes are bounded to 16 KiB–4 MiB; zero uses the measured default.
 	if chunkSize == 0 {
@@ -193,7 +209,6 @@ func DownloadFile(
 		return nil
 	}
 	partial := func(size uint32) error {
-		var piece bytes.Buffer
 		for uint64(written) < t.Info.Size {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -202,23 +217,18 @@ func DownloadFile(
 				return fmt.Errorf("partial offset %d exceeds PTP uint32 limit", written)
 			}
 			want := uint32(min(uint64(size), t.Info.Size-uint64(written), uint64(math.MaxUint32)-uint64(written)+1))
-			piece.Reset()
-			n, err := cam.GetPartialObject(ctx, t.Handle, uint32(written), want, &piece)
+			piece, err := readChunk(ctx, cam, t.Handle, uint32(written), want, backoffs)
 			if err != nil {
-				return fmt.Errorf("GetPartialObject at offset %d: %w", written, err)
+				return err
 			}
-			if uint32(piece.Len()) != want || uint32(n) != want {
-				// Do not write short pieces: .part stays on the last complete chunk boundary.
-				return fmt.Errorf("short chunk from camera at offset %d: got %d bytes, want %d", written, piece.Len(), want)
-			}
-			wb, werr := f.Write(piece.Bytes())
+			wb, werr := f.Write(piece)
 			if werr != nil {
 				return fmt.Errorf("writing chunk to partial file: %w", werr)
 			}
 			if wb != int(want) {
 				return io.ErrShortWrite
 			}
-			_, _ = hasher.Write(piece.Bytes())
+			_, _ = hasher.Write(piece)
 			written += int64(want)
 			if err := checkpoint(written); err != nil {
 				return err
@@ -280,6 +290,50 @@ func DownloadFile(
 		SHA256:      hex.EncodeToString(hasher.Sum(nil)),
 		CaptureTime: capTime,
 	}, nil
+}
+
+func readChunk(ctx context.Context, cam *ptp.Client, handle, offset, want uint32, backoffs []time.Duration) ([]byte, error) {
+	var piece bytes.Buffer
+	for attempt := 1; attempt <= maxChunkAttempts; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("GetPartialObject at offset %d: %w", offset, err)
+		}
+		piece.Reset()
+		n, err := cam.GetPartialObject(ctx, handle, offset, want, &piece)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, fmt.Errorf("GetPartialObject at offset %d: %w", offset, ctxErr)
+		}
+		if err == nil && uint32(piece.Len()) == want && uint32(n) == want {
+			return piece.Bytes(), nil
+		}
+		if err != nil && (ptpip.IsResponseCode(err, ptp.RespOperationNotSupported) ||
+			ptpip.IsResponseCode(err, ptp.RespInvalidObjectHandle) ||
+			ptpip.IsResponseCode(err, ptp.RespAccessDenied) ||
+			ptpip.IsResponseCode(err, ptp.RespInvalidParameter)) {
+			return nil, fmt.Errorf("GetPartialObject at offset %d: %w", offset, err)
+		}
+		if err == nil {
+			err = fmt.Errorf("short chunk: received %d bytes (reported %d), want %d: %w", piece.Len(), n, want, io.ErrUnexpectedEOF)
+		}
+		if attempt == maxChunkAttempts {
+			return nil, fmt.Errorf("GetPartialObject at offset %d failed after %d attempts: %w", offset, attempt, err)
+		}
+		if sleepErr := waitChunkRetry(ctx, backoffs[attempt-1]); sleepErr != nil {
+			return nil, fmt.Errorf("GetPartialObject at offset %d: %w", offset, sleepErr)
+		}
+	}
+	return nil, io.ErrNoProgress
+}
+
+func waitChunkRetry(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
+	select {
+	case <-ctx.Done():
+		timer.Stop()
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 func resolveExistingFinal(finalPath string, expectedSize uint64, capTime time.Time) (string, bool) {
