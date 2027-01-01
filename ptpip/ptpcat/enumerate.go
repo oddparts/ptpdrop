@@ -27,7 +27,7 @@ type BatchProvider interface {
 	BatchFolder(context.Context, uint32, uint32) ([]BatchEntry, error)
 }
 
-// CacheStore is the cache contract implemented by the daemon store.
+// CacheStore loads and replaces object metadata snapshots by camera key.
 type CacheStore interface {
 	LoadObjectCache(context.Context, string) (map[uint32]ptp.ObjectInfo, error)
 	ReplaceObjectCache(context.Context, string, map[uint32]ptp.ObjectInfo) error
@@ -117,7 +117,7 @@ func Enumerate(ctx context.Context, cli *ptp.Client, opts Options) (*Result, err
 			}
 		}
 	}
-	if opts.Batch != nil && len(handles) != 0 {
+	if opts.Batch != nil && len(filled) < len(handles) {
 		batchObjects(ctx, opts.Batch, sid, live, objects, filled, &st)
 	}
 	remaining := make([]uint32, 0, len(handles))
@@ -146,6 +146,9 @@ func Enumerate(ctx context.Context, cli *ptp.Client, opts Options) (*Result, err
 	}
 	if err := expand(ctx, cli, sid, objects, live, &st); err != nil {
 		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("enumeration canceled: %w", err)
 	}
 	st.Handles = len(objects)
 	if opts.Cache != nil && opts.CacheKey != "" && ctx.Err() == nil {
@@ -198,7 +201,8 @@ func validateCache(ctx context.Context, cli *ptp.Client, cached map[uint32]ptp.O
 		}
 		fresh, err := cli.GetObjectInfo(ctx, h)
 		st.OICalls++
-		if err != nil || fresh.Filename != info.Filename || fresh.Parent != info.Parent || fresh.Format != info.Format || fresh.CaptureDateRaw != info.CaptureDateRaw {
+		// Batch folder timestamps can differ from GetObjectInfo; stable identity fields validate the folder.
+		if err != nil || fresh.Filename != info.Filename || fresh.Parent != info.Parent || fresh.Format != info.Format || fresh.AssociationType != info.AssociationType {
 			return nil, false
 		}
 		folders[h] = *fresh
@@ -237,9 +241,11 @@ func batchObjects(ctx context.Context, provider BatchProvider, sid uint32, live 
 			if info.Parent == 0 && parent != root {
 				info.Parent = parent
 			}
-			objects[entry.Handle], filled[entry.Handle] = info, true
-			if !info.IsFolder() {
-				st.FromBatch++
+			if !filled[entry.Handle] {
+				objects[entry.Handle], filled[entry.Handle] = info, true
+				if !info.IsFolder() {
+					st.FromBatch++
+				}
 			}
 			if info.IsFolder() && !seen[entry.Handle] {
 				queue = append(queue, entry.Handle)

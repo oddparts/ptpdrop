@@ -232,7 +232,7 @@ func (m *Manager) runDaemonWorker(ctx context.Context, r *runner) {
 			} else {
 				r.setState(StatePaused, "", "")
 			}
-			reason := r.idleWait(ctx, pollInterval)
+			reason := r.idleWait(ctx, r.cam.EffectivePollInterval())
 			switch reason {
 			case "ctx":
 				return

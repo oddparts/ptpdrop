@@ -25,12 +25,13 @@ type Summary struct {
 }
 
 type camBatch struct {
-	files    int
-	bytes    int64
-	extCount map[string]int
-	lastFile time.Time
-	pending  int
-	dirty    bool
+	files     int
+	bytes     int64
+	extCount  map[string]int
+	lastFile  time.Time
+	firstFile time.Time
+	pending   int
+	dirty     bool
 }
 
 // Notifier accumulates file completions per camera and flushes debounced summaries.
@@ -99,6 +100,9 @@ func (n *Notifier) AddFile(cam, filename string, size int64) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	b := n.getBatchLocked(cam)
+	if !b.dirty {
+		b.firstFile = time.Now()
+	}
 	b.files++
 	b.bytes += size
 	b.extCount[ext]++
@@ -137,15 +141,9 @@ func takeBatch(cam string, b *camBatch, now time.Time, force bool, quiet time.Du
 	if !b.dirty || b.files == 0 {
 		return Summary{}, false
 	}
-	idleEnough := now.Sub(b.lastFile) >= quiet
-	if !force && !idleEnough {
+	// Hold active batches across slow files; the ten-minute cap bounds delay under continuous traffic.
+	if !force && now.Sub(b.firstFile) < 10*time.Minute && (b.pending > 0 || now.Sub(b.lastFile) < quiet) {
 		return Summary{}, false
-	}
-	if b.pending > 0 && !force {
-		// Keep accumulating while still actively downloading unless quiet stalled for 4x quiet period.
-		if now.Sub(b.lastFile) < 4*quiet {
-			return Summary{}, false
-		}
 	}
 	s := makeSummary(cam, b)
 	b.files = 0

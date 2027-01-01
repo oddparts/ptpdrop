@@ -68,10 +68,28 @@ type Camera struct {
 	EventMode        bool       `toml:"event_mode"`
 	Advertise        bool       `toml:"advertise"`
 	// ChunkedDownload opts into resumable GetPartialObject chunks instead of whole GetObject streams.
-	ChunkedDownload bool `toml:"chunked_download"`
+	ChunkedDownload bool          `toml:"chunked_download"`
+	PollInterval    time.Duration `toml:"poll_interval"`
+	ChunkSize       uint32        `toml:"chunk_size"`
 
 	// Templates is the precompiled layout template set, populated by Validate.
 	Templates *layout.Templates `toml:"-"`
+}
+
+// EffectivePollInterval returns the camera's poll interval, defaulting to 15 seconds.
+func (c *Camera) EffectivePollInterval() time.Duration {
+	if c.PollInterval == 0 {
+		return 15 * time.Second
+	}
+	return c.PollInterval
+}
+
+// EffectiveChunkSize returns the partial-download chunk size, defaulting to 128 KiB.
+func (c *Camera) EffectiveChunkSize() uint32 {
+	if c.ChunkSize == 0 {
+		return 128 << 10
+	}
+	return c.ChunkSize
 }
 
 // Addr returns the PTP/IP dial address ip:15740 for the camera.
@@ -185,6 +203,13 @@ func (c *Config) applyDefaultsAndValidate() error {
 			return fmt.Errorf("camera %q requires non-empty dir", cam.Name)
 		}
 		cam.Dir = filepath.Clean(cam.Dir)
+
+		if cam.PollInterval < 0 || (cam.PollInterval > 0 && cam.PollInterval < 2*time.Second) || cam.PollInterval > 30*time.Minute {
+			return fmt.Errorf("camera %q poll_interval must be 0 or between 2s and 30m", cam.Name)
+		}
+		if cam.ChunkSize != 0 && (cam.ChunkSize < 16384 || cam.ChunkSize > 4194304 || cam.ChunkSize%1024 != 0) {
+			return fmt.Errorf("camera %q chunk_size must be 0 or 16384..4194304 in multiples of 1024", cam.Name)
+		}
 
 		if cam.Mode == "" {
 			cam.Mode = ModeAll

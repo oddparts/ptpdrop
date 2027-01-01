@@ -22,7 +22,6 @@ import (
 )
 
 const (
-	pollInterval     = 4 * time.Second
 	ioTimeout        = 15 * time.Second
 	pairingSlowRetry = 5 * time.Minute
 )
@@ -506,7 +505,7 @@ func (r *runner) execDownload(ctx context.Context, toDl []plan.Item, byHandle ma
 			Serial:      r.getSerial(),
 			PreferWhole: !cam.ChunkedDownload,
 		}
-		res, err := transfer.DownloadFile(ctx, r.client, task, transfer.DefaultChunkSize, func(done, total uint64) {
+		res, err := transfer.DownloadFile(ctx, r.client, task, cam.EffectiveChunkSize(), func(done, total uint64) {
 			now := time.Now()
 			r.mu.Lock()
 			if r.activeFile != nil {

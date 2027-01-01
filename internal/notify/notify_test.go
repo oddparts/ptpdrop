@@ -130,6 +130,83 @@ func TestNotifierCoalescesSlowPostsOneAtATime(t *testing.T) {
 	require.Less(t, total.Load(), int32(25), "rapid flushes must coalesce rather than send every batch")
 }
 
+func TestNotifierBurstWaitsUntilCompleteAndFlushesOnce(t *testing.T) {
+	var got []Summary
+	n := New("", 20*time.Millisecond, "", slog.New(slog.NewTextHandler(io.Discard, nil)), func(s Summary) {
+		got = append(got, s)
+	})
+	n.SetPending("camera", 3)
+	n.AddFile("camera", "A.JPG", 100)
+	n.AddFile("camera", "B.JPG", 200)
+	n.flushReady(time.Now().Add(time.Second), false)
+	require.Empty(t, got, "active batch must not split after a quiet gap")
+	n.AddFile("camera", "C.JPG", 300)
+	n.SetPending("camera", 0)
+	n.flushReady(time.Now().Add(time.Second), false)
+	require.Len(t, got, 1)
+	require.Equal(t, 3, got[0].Files)
+	require.Equal(t, int64(600), got[0].Bytes)
+	require.True(t, got[0].Complete)
+	n.FlushCamera("camera")
+	require.Len(t, got, 1)
+}
+
+func TestNotifierActiveBatchBoundAndStopFlush(t *testing.T) {
+	var got []Summary
+	n := New("", time.Second, "", slog.New(slog.NewTextHandler(io.Discard, nil)), func(s Summary) {
+		got = append(got, s)
+	})
+	n.SetPending("camera", 2)
+	n.AddFile("camera", "A.JPG", 100)
+	n.flushReady(time.Now().Add(9*time.Minute), false)
+	require.Empty(t, got)
+	n.flushReady(time.Now().Add(10*time.Minute), false)
+	require.Len(t, got, 1)
+	require.False(t, got[0].Complete)
+	n.AddFile("camera", "B.JPG", 200)
+	n.FlushCamera("camera")
+	n.FlushCamera("camera")
+	require.Len(t, got, 2)
+	require.False(t, got[1].Complete)
+
+	n.SetPending("camera", 0)
+	n.AddFile("camera", "C.JPG", 300)
+	n.batch["camera"].firstFile = time.Now().Add(-11 * time.Minute)
+	n.flushReady(time.Now(), false)
+	require.Len(t, got, 3, "continuous traffic with no quiet gap must still flush by the cap")
+	require.True(t, got[2].Complete)
+}
+
+func TestNotifierRunShutdownFlushesPendingOnce(t *testing.T) {
+	got := make(chan Summary, 2)
+	n := New("", time.Second, "", slog.New(slog.NewTextHandler(io.Discard, nil)), func(s Summary) {
+		got <- s
+	})
+	n.SetPending("camera", 1)
+	n.AddFile("camera", "A.JPG", 123)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		n.Run(ctx)
+		close(done)
+	}()
+	cancel()
+	select {
+	case summary := <-got:
+		require.Equal(t, 1, summary.Files)
+		require.False(t, summary.Complete)
+	case <-time.After(4 * time.Second):
+		t.Fatal("shutdown did not flush")
+	}
+	select {
+	case <-done:
+	case <-time.After(4 * time.Second):
+		t.Fatal("notifier did not stop")
+	}
+	n.FlushCamera("camera")
+	require.Empty(t, got)
+}
+
 func TestNotifierNilCallbackAndEmptyURLSafe(t *testing.T) {
 	n := New("  ", 10*time.Millisecond, "tok", nil, nil)
 	n.AddFile("6d2", "A.JPG", 42)
