@@ -401,6 +401,9 @@ func (s *Simulator) commandLoop(conn net.Conn, wc io.Writer, sid uint32) error {
 }
 
 func (s *Simulator) handleObjectOp(conn net.Conn, wc io.Writer, op uint16, txID uint32, params []uint32, dataIn []byte) error {
+	if handled, code, data := s.handleCanonOp(op, params, dataIn); handled {
+		return respond(wc, txID, code, nil, data)
+	}
 	paramAt := func(i int) uint32 {
 		if i < len(params) {
 			return params[i]

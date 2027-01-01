@@ -66,16 +66,23 @@ type OpHook func(op uint16, params []uint32, dataIn []byte) OpResult
 type Simulator struct {
 	cfg Config
 
-	mu          sync.RWMutex
-	nodes       map[string]*node // keyed by normalized slash path, folders and files.
-	byHandle    map[uint32]*node
-	transferSet map[uint32]bool
-	thumbs      map[uint32][]byte
-	props       map[uint16][]byte
-	propDescs   map[uint16][]byte
-	onOpData    OpHook
-	pendingInfo *ptp.ObjectInfo
-	pendingH    uint32
+	mu                sync.RWMutex
+	nodes             map[string]*node // keyed by normalized slash path, folders and files.
+	byHandle          map[uint32]*node
+	transferSet       map[uint32]bool
+	thumbs            map[uint32][]byte
+	props             map[uint16][]byte
+	propDescs         map[uint16][]byte
+	canonEvents       bool
+	canonEventOptions CanonEventOptions
+	canonQueue        [][]byte
+	viewFinderJPEG    []byte
+	viewFinderWarmup  int
+	canonRemote       bool
+	canonRemoteState  CanonRemoteState
+	onOpData          OpHook
+	pendingInfo       *ptp.ObjectInfo
+	pendingH          uint32
 
 	online      atomic.Bool
 	cardPresent atomic.Bool
@@ -240,6 +247,7 @@ func (s *Simulator) addFileLocked(p string, data []byte, fsys fs.FS, mt time.Tim
 			ex.size = uint64(size)
 		}
 		ex.mtime = mt
+		s.queueObjectAddedLocked(ex.handle)
 		return ex.handle
 	}
 	h := s.uniqueHandleLocked(handleForPath("f:"+p), p)
@@ -259,6 +267,7 @@ func (s *Simulator) addFileLocked(p string, data []byte, fsys fs.FS, mt time.Tim
 	}
 	s.nodes[p] = n
 	s.byHandle[h] = n
+	s.queueObjectAddedLocked(h)
 	return h
 }
 
@@ -468,6 +477,9 @@ func (s *Simulator) deviceInfo() *ptp.DeviceInfo {
 			fmtSet[s.objectFormatLocked(n)] = true
 		}
 	}
+	canonEvents := s.canonEvents
+	viewFinder := len(s.viewFinderJPEG) != 0
+	canonRemote := s.canonRemote
 	s.mu.RUnlock()
 	imageFormats := make([]uint16, 0, len(fmtSet))
 	for f := range fmtSet {
@@ -484,6 +496,15 @@ func (s *Simulator) deviceInfo() *ptp.DeviceInfo {
 	}
 	if s.cfg.BatchInfoSupport {
 		ops = append(ops, opEOSGetObjectInfoEx)
+	}
+	if canonEvents {
+		ops = append(ops, opEOSGetEvent)
+	}
+	if viewFinder {
+		ops = append(ops, opEOSGetViewFinderData, opEOSSetDevicePropValue)
+	}
+	if canonRemote {
+		ops = append(ops, opEOSRemoteReleaseOn, opEOSRemoteReleaseOff, opEOSBulbStart, opEOSBulbEnd, opEOSDriveLens, opEOSKeepDeviceOn)
 	}
 	return &ptp.DeviceInfo{
 		StandardVersion:        100,
