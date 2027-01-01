@@ -8,10 +8,8 @@ capabilities = []
 [hooks]
 check = "bash ci/check"
 
-[targets.oracle]
-check = "bash ci/check-oracle"
-timeout = 1200
-capabilities = ["NET_RAW"]
+[lander]
+required_jobs = ["check-denylist"]
 
 [release]
 build = "bash ci/release-build"
