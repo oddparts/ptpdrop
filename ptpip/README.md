@@ -59,7 +59,7 @@ mapping above covers `ptpip` once it serves that tag. Because `ptpip` is a neste
 module, releases are tagged `ptpip/vX.Y.Z`:
 
 ```sh
-go get oddparts.dev/ptpdrop/ptpip@ptpip/v0.1.0
+go get oddparts.dev/ptpdrop/ptpip@v0.1.0
 ```
 
 Once the mirror and meta tag are live and a `ptpip/vX.Y.Z` tag is mirrored to the
@@ -67,7 +67,7 @@ public repository, standard `go get` works through the default public module pro
 and checksum database with no `GOPRIVATE` or git URL rewrite:
 
 ```sh
-go get oddparts.dev/ptpdrop/ptpip@ptpip/v0.1.0
+go get oddparts.dev/ptpdrop/ptpip@v0.1.0
 ```
 
 Until then, clone the public repository (`https://github.com/oddparts/ptpdrop.git`)
