@@ -16,11 +16,15 @@ import (
 	"syscall"
 	"time"
 
+	"oddparts.dev/ptpdrop/ptpip"
 	"oddparts.dev/ptpdrop/ptpip/ptp"
 )
 
-// DefaultChunkSize is the GetPartialObject piece size (1 MiB).
-const DefaultChunkSize = uint32(1 << 20)
+// DefaultChunkSize is the 128 KiB partial chunk size: on Canon Wi-Fi 1 MiB took ~4.4s/call, while 64–128 KiB took ~0.12–0.36s/call.
+const DefaultChunkSize = uint32(128 << 10)
+
+// ResumeChunkSize bounds verified-prefix resume requests, including PreferWhole tasks, to 128 KiB.
+const ResumeChunkSize = uint32(128 << 10)
 
 // PTP GetPartialObject carries a uint32 offset on the wire; larger objects must stream from 0 via GetObject.
 var wholeObjectThreshold = uint64(math.MaxUint32)
@@ -46,7 +50,7 @@ type Result struct {
 	Size           uint64
 	SHA256         string
 	CaptureTime    time.Time
-	AlreadyExisted bool // true when matching-size file already existed at final path.
+	AlreadyExisted bool // true when matching-size and capture-time file already existed.
 }
 
 // CheckMount verifies dir exists and does not share referenceRoot's filesystem device.
@@ -81,8 +85,11 @@ func DownloadFile(
 	chunkSize uint32,
 	onProgress func(done, total uint64),
 ) (*Result, error) {
+	// Explicit partial chunk sizes are bounded to 16 KiB–4 MiB; zero uses the measured default.
 	if chunkSize == 0 {
 		chunkSize = DefaultChunkSize
+	} else {
+		chunkSize = min(max(chunkSize, 16<<10), 4<<20)
 	}
 	baseDir := filepath.Clean(t.Dir)
 	if err := CheckMount(baseDir, ""); err != nil {
@@ -124,14 +131,14 @@ func DownloadFile(
 	}
 
 	partialDir := filepath.Join(baseDir, partialDirName)
-	if err := os.MkdirAll(partialDir, 0o775); err != nil {
+	if err := os.MkdirAll(partialDir, 0o700); err != nil {
 		return nil, fmt.Errorf("creating partial directory: %w", err)
 	}
 	relHash := sha256.Sum256([]byte(t.TargetRel))
 	partialName := fmt.Sprintf("%s-%s.part", hex.EncodeToString(relHash[:])[:12], filepath.Base(finalPath))
 	partialPath := filepath.Join(partialDir, partialName)
 
-	f, err := os.OpenFile(partialPath, os.O_CREATE|os.O_RDWR, 0o644)
+	f, err := os.OpenFile(partialPath, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("opening partial file: %w", err)
 	}
@@ -145,93 +152,126 @@ func DownloadFile(
 	}
 	defer func() { _ = closeF() }()
 
-	written, err := verifiedPartialSize(f, t.Info.Size)
-	if err != nil {
-		return nil, err
+	written, valid := loadVerifiedPart(partialPath, t)
+	if !valid {
+		removePartJournal(partialPath)
 	}
-
+	if err := f.Truncate(written); err != nil {
+		return nil, fmt.Errorf("truncating unverified partial tail: %w", err)
+	}
 	hasher := sha256.New()
 	if written > 0 {
-		if _, err := f.Seek(0, io.SeekStart); err != nil {
-			return nil, err
-		}
-		if _, err := io.CopyN(hasher, f, written); err != nil {
-			return nil, fmt.Errorf("hashing partial prefix: %w", err)
+		if _, err := io.CopyBuffer(hasher, io.NewSectionReader(f, 0, written), make([]byte, 128<<10)); err != nil {
+			return nil, fmt.Errorf("hashing verified partial prefix: %w", err)
 		}
 	}
 	if _, err := f.Seek(written, io.SeekStart); err != nil {
 		return nil, err
 	}
-
-	if t.PreferWhole || t.Info.Size >= wholeObjectThreshold {
+	checkpoint := func(n int64) error { return checkpointPart(f, partialPath, t, n, hasher) }
+	freshWhole := func() error {
 		if err := f.Truncate(0); err != nil {
-			return nil, fmt.Errorf("resetting partial before whole-object stream: %w", err)
+			return fmt.Errorf("resetting partial before whole-object stream: %w", err)
 		}
 		if _, err := f.Seek(0, io.SeekStart); err != nil {
-			return nil, err
+			return fmt.Errorf("seeking reset partial: %w", err)
 		}
+		removePartJournal(partialPath)
 		hasher.Reset()
-		cw := &wholeStreamWriter{w: io.MultiWriter(f, hasher), limit: t.Info.Size}
-		n, err := cam.GetObject(ctx, t.Handle, cw)
+		cw := &checkpointWriter{f: f, h: hasher, check: checkpoint}
+		stream := &wholeStreamWriter{w: cw, limit: t.Info.Size}
+		n, err := cam.GetObject(ctx, t.Handle, stream)
+		if err == nil && (uint64(n) != t.Info.Size || stream.n != t.Info.Size) {
+			err = fmt.Errorf("GetObject stream size %d != expected %d", stream.n, t.Info.Size)
+		}
 		if err != nil {
-			_ = f.Truncate(0)
-			return nil, fmt.Errorf("GetObject stream failed: %w", err)
+			if cw.written > cw.last {
+				_ = checkpoint(cw.written) // Preserve the last durable prefix on a graceful error.
+			}
+			return fmt.Errorf("GetObject stream failed: %w", err)
 		}
-		if uint64(n) != t.Info.Size || cw.n != t.Info.Size {
-			_ = f.Truncate(0)
-			return nil, fmt.Errorf("GetObject stream size %d != expected %d", cw.n, t.Info.Size)
-		}
-	} else {
+		return nil
+	}
+	partial := func(size uint32) error {
 		var piece bytes.Buffer
 		for uint64(written) < t.Info.Size {
 			if err := ctx.Err(); err != nil {
-				return nil, err
+				return err
 			}
-			rem := t.Info.Size - uint64(written)
-			want := chunkSize
-			if uint64(want) > rem {
-				want = uint32(rem)
+			if uint64(written) > math.MaxUint32 {
+				return fmt.Errorf("partial offset %d exceeds PTP uint32 limit", written)
 			}
+			want := uint32(min(uint64(size), t.Info.Size-uint64(written), uint64(math.MaxUint32)-uint64(written)+1))
 			piece.Reset()
 			n, err := cam.GetPartialObject(ctx, t.Handle, uint32(written), want, &piece)
 			if err != nil {
-				return nil, fmt.Errorf("GetPartialObject at offset %d: %w", written, err)
+				return fmt.Errorf("GetPartialObject at offset %d: %w", written, err)
 			}
 			if uint32(piece.Len()) != want || uint32(n) != want {
-				// Do not write short piece: .part stays on the last complete chunk boundary.
-				return nil, fmt.Errorf("short chunk from camera at offset %d: got %d bytes, want %d", written, piece.Len(), want)
+				// Do not write short pieces: .part stays on the last complete chunk boundary.
+				return fmt.Errorf("short chunk from camera at offset %d: got %d bytes, want %d", written, piece.Len(), want)
 			}
 			wb, werr := f.Write(piece.Bytes())
 			if werr != nil {
-				return nil, fmt.Errorf("writing chunk to partial file: %w", werr)
+				return fmt.Errorf("writing chunk to partial file: %w", werr)
 			}
 			if wb != int(want) {
-				return nil, io.ErrShortWrite
+				return io.ErrShortWrite
 			}
 			_, _ = hasher.Write(piece.Bytes())
 			written += int64(want)
+			if err := checkpoint(written); err != nil {
+				return err
+			}
 			if onProgress != nil {
 				onProgress(uint64(written), t.Info.Size)
 			}
 		}
-
+		return nil
 	}
-	if err := f.Sync(); err != nil {
-		return nil, fmt.Errorf("fsync partial file: %w", err)
+	if written > 0 && uint64(written) < t.Info.Size {
+		err = partial(ResumeChunkSize)
+		if err != nil && (t.PreferWhole || t.Info.Size >= wholeObjectThreshold) &&
+			(ptpip.IsResponseCode(err, ptp.RespOperationNotSupported) || uint64(written) > math.MaxUint32) {
+			err = freshWhole()
+		}
+	} else if written == 0 {
+		if t.PreferWhole || t.Info.Size >= wholeObjectThreshold {
+			err = freshWhole()
+		} else {
+			err = partial(chunkSize)
+		}
 	}
-	if err := closeF(); err != nil {
+	if err != nil {
+		return nil, err
+	}
+	if t.Info.Size == 0 {
+		if err := f.Sync(); err != nil {
+			return nil, fmt.Errorf("fsync empty partial file: %w", err)
+		}
+	} else if err := checkpointPart(f, partialPath, t, int64(t.Info.Size), hasher); err != nil {
 		return nil, err
 	}
 	if err := os.Chtimes(partialPath, capTime, capTime); err != nil {
 		return nil, fmt.Errorf("setting partial file mtime: %w", err)
 	}
-	// Re-check destination after download so we never clobber a file that appeared meanwhile.
-	if _, statErr := os.Stat(finalPath); statErr == nil {
-		finalPath, _ = resolveExistingFinal(finalPath, 0, capTime)
+	if err := closeF(); err != nil {
+		return nil, err
 	}
-	if err := os.Rename(partialPath, finalPath); err != nil {
-		return nil, fmt.Errorf("renaming partial to final path: %w", err)
+	// A hard link publishes the completed file atomically without ever replacing a concurrent writer's file.
+	originalPath := filepath.Join(baseDir, filepath.FromSlash(t.TargetRel))
+	for {
+		finalPath, _ = resolveExistingFinal(originalPath, 0, capTime)
+		err := os.Link(partialPath, finalPath)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return nil, fmt.Errorf("publishing partial to final path: %w", err)
+		}
 	}
+	_ = os.Remove(partialPath) // The final file is already committed; cleanup cannot undo it.
+	removePartJournal(partialPath)
 	rel, _ := filepath.Rel(baseDir, finalPath)
 	return &Result{
 		FinalPath:   finalPath,
@@ -242,30 +282,15 @@ func DownloadFile(
 	}, nil
 }
 
-func verifiedPartialSize(f *os.File, expected uint64) (int64, error) {
-	fi, err := f.Stat()
-	if err != nil {
-		return 0, fmt.Errorf("stat partial file: %w", err)
-	}
-	sz := fi.Size()
-	if sz < 0 || uint64(sz) > expected {
-		if err := f.Truncate(0); err != nil {
-			return 0, fmt.Errorf("truncating oversized partial file: %w", err)
-		}
-		return 0, nil
-	}
-	return sz, nil
-}
-
 func resolveExistingFinal(finalPath string, expectedSize uint64, capTime time.Time) (string, bool) {
-	fi, err := os.Stat(finalPath)
+	fi, err := os.Lstat(finalPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return finalPath, false
 		}
 		return finalPath, false
 	}
-	if expectedSize > 0 && uint64(fi.Size()) == expectedSize {
+	if matchingFinal(fi, expectedSize, capTime) {
 		return finalPath, true
 	}
 	ext := filepath.Ext(finalPath)
@@ -273,18 +298,24 @@ func resolveExistingFinal(finalPath string, expectedSize uint64, capTime time.Ti
 	stamp := capTime.Format("20060102T150405")
 	cand := fmt.Sprintf("%s-%s%s", base, stamp, ext)
 	for n := 2; ; n++ {
-		cfi, serr := os.Stat(cand)
+		cfi, serr := os.Lstat(cand)
 		if serr != nil {
 			if errors.Is(serr, os.ErrNotExist) {
 				return cand, false
 			}
 			return cand, false
 		}
-		if expectedSize > 0 && uint64(cfi.Size()) == expectedSize {
+		if matchingFinal(cfi, expectedSize, capTime) {
 			return cand, true
 		}
 		cand = fmt.Sprintf("%s-%s-%d%s", base, stamp, n, ext)
 	}
+}
+
+func matchingFinal(fi os.FileInfo, expectedSize uint64, capTime time.Time) bool {
+	difference := fi.ModTime().Sub(capTime)
+	return fi.Mode().IsRegular() && expectedSize > 0 && fi.Size() >= 0 && uint64(fi.Size()) == expectedSize &&
+		difference >= -2*time.Second && difference <= 2*time.Second
 }
 
 func hashFileSHA256(p string) (string, error) {

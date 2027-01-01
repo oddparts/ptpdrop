@@ -69,7 +69,7 @@ func TestLargeObjectStreamFailureAndShortWriteNeverCommit(t *testing.T) {
 
 	payload := bytes.Repeat([]byte{0x55}, 16*1024)
 
-	// Mid-stream failure truncates .part to 0 and leaves no final file.
+	// Mid-stream failure preserves a verified prefix but never commits a final file.
 	dir1 := t.TempDir()
 	tr1 := &fakeObjectTransport{payload: payload, writeN: 6000, execErr: errors.New("link dropped")}
 	_, err := DownloadFile(t.Context(), ptp.NewClient(tr1), Task{
@@ -80,10 +80,14 @@ func TestLargeObjectStreamFailureAndShortWriteNeverCommit(t *testing.T) {
 	require.True(t, os.IsNotExist(statErr))
 	entries, rerr := os.ReadDir(filepath.Join(dir1, partialDirName))
 	require.NoError(t, rerr)
+	require.Len(t, entries, 2)
 	for _, e := range entries {
+		if filepath.Ext(e.Name()) != ".part" {
+			continue
+		}
 		fi, ferr := e.Info()
 		require.NoError(t, ferr)
-		require.Zero(t, fi.Size(), "failed whole-object stream must leave 0-byte .part for clean restart")
+		require.EqualValues(t, 6000, fi.Size(), "failed stream preserves the journaled prefix")
 	}
 
 	// Clean transport that writes wrong byte count must also refuse to commit.

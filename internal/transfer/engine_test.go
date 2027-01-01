@@ -53,7 +53,7 @@ func TestDownloadResumeAndCollision(t *testing.T) {
 		return 0, ptp.ObjectInfo{}
 	}
 
-	// Inject exact 1.5 MiB cut: only first 1 MiB chunk should be on disk in .part.
+	// Fail inside the second chunk: only the first complete chunk is journaled.
 	sim.DropPartialAtOffset(DefaultChunkSize, 400000)
 	c1, cli1 := connect()
 	h, inf := getInfo(cli1)
@@ -67,10 +67,17 @@ func TestDownloadResumeAndCollision(t *testing.T) {
 	partialDir := filepath.Join(dir, partialDirName)
 	pfiles, err := os.ReadDir(partialDir)
 	require.NoError(t, err)
-	require.Len(t, pfiles, 1)
-	pfi, err := os.Stat(filepath.Join(partialDir, pfiles[0].Name()))
+	require.Len(t, pfiles, 2)
+	var partName string
+	for _, entry := range pfiles {
+		if filepath.Ext(entry.Name()) == ".part" {
+			partName = entry.Name()
+		}
+	}
+	require.NotEmpty(t, partName)
+	pfi, err := os.Stat(filepath.Join(partialDir, partName))
 	require.NoError(t, err)
-	require.EqualValues(t, DefaultChunkSize, pfi.Size(), "partial file must hold only complete verified 1 MiB chunks")
+	require.EqualValues(t, DefaultChunkSize, pfi.Size(), "partial file must hold only complete verified chunks")
 
 	// Resume on fresh session completes exact bytes with capture mtime.
 	c2, cli2 := connect()

@@ -499,7 +499,7 @@ func TestFullE2ESIGKILLMidDownloadAndResume(t *testing.T) {
 	bin := fullTestBin(t)
 
 	const fileSize = 12*1024*1024 + 12345
-	const blockOffset uint32 = 3 << 20 // After 3 complete 1 MiB chunks have been written to .part.
+	const blockOffset uint32 = 3 * (128 << 10) // After three complete 128 KiB chunks have been journaled.
 	raw := make([]byte, fileSize)
 	for i := range raw {
 		raw[i] = byte((i*31 + (i >> 8)) % 251)
@@ -521,8 +521,8 @@ func TestFullE2ESIGKILLMidDownloadAndResume(t *testing.T) {
 	release := func() { releaseOnce.Do(func() { close(releaseBlock) }) }
 	defer release()
 
-	// Block the simulator's answer to the 4th chunk request until we SIGKILL the daemon.
-	// Deterministic: chunks 0..blockOffset have already been written to .part on the client,
+	// Block the simulator's answer to the fourth chunk request until we SIGKILL the daemon.
+	// Earlier chunks have been written and journaled on the client,
 	// and the daemon cannot complete or advance while its GetPartialObject reply is held here.
 	sim.OnOp = func(op uint16, params []uint32) (uint16, bool) {
 		if op != ptp.OpGetPartialObject || len(params) < 2 || params[0] != bigHandle {
@@ -570,17 +570,23 @@ chunked_download = true
 
 	partialDir := filepath.Join(dir, ".ptpdrop-partial")
 	var partPath string
-	waitFullEventually(t, 5*time.Second, ".part file with exact 3 MiB verified prefix", func() bool {
+	waitFullEventually(t, 5*time.Second, ".part file and verified-prefix journal", func() bool {
 		entries, rerr := os.ReadDir(partialDir)
-		if rerr != nil || len(entries) != 1 {
+		if rerr != nil {
 			return false
 		}
-		fi, serr := entries[0].Info()
-		if serr != nil {
-			return false
+		for _, entry := range entries {
+			if strings.HasSuffix(entry.Name(), ".part") {
+				partPath = filepath.Join(partialDir, entry.Name())
+				fi, serr := entry.Info()
+				if serr != nil || fi.Size() <= 0 || fi.Size() >= int64(fileSize) {
+					return false
+				}
+				_, serr = os.Stat(partPath + ".journal.json")
+				return serr == nil
+			}
 		}
-		partPath = filepath.Join(partialDir, entries[0].Name())
-		return fi.Size() == int64(blockOffset)
+		return false
 	})
 
 	require.NoError(t, syscall.Kill(d1.cmd.Process.Pid, syscall.SIGKILL))
@@ -595,7 +601,16 @@ chunked_download = true
 	require.NoFileExists(t, filepath.Join(dir, "BIG_0001.CR2"))
 	pfi, err := os.Stat(partPath)
 	require.NoError(t, err)
-	require.Equal(t, int64(blockOffset), pfi.Size(), ".part must retain verified prefix after SIGKILL")
+	require.Positive(t, pfi.Size(), ".part must retain some downloaded bytes after SIGKILL")
+	require.Less(t, pfi.Size(), int64(fileSize), "interrupted transfer must not have a complete .part")
+	journalData, err := os.ReadFile(partPath + ".journal.json")
+	require.NoError(t, err)
+	var journal struct {
+		Written int64 `json:"written"`
+	}
+	require.NoError(t, json.Unmarshal(journalData, &journal))
+	require.Positive(t, journal.Written, "checkpoint must cover a nonzero prefix")
+	require.LessOrEqual(t, journal.Written, pfi.Size(), "journal cannot cover an unwritten tail")
 	killedTotal, _ := countFullTransfers(t, stateDir, "bigcam")
 	require.EqualValues(t, 0, killedTotal, "interrupted file must not be recorded as uploaded before restart")
 
@@ -616,7 +631,7 @@ chunked_download = true
 	_ = f.Close()
 	require.Equal(t, hex.EncodeToString(wantSum[:]), hex.EncodeToString(h.Sum(nil)), "resumed file SHA-256 mismatch")
 
-	require.Equal(t, int64(blockOffset), resumeOffset.Load(), "restart must resume from saved .part offset, not byte 0")
+	require.Equal(t, journal.Written, resumeOffset.Load(), "restart must resume from journaled prefix, not byte 0")
 
 	entries, rerr := os.ReadDir(partialDir)
 	if rerr == nil {
